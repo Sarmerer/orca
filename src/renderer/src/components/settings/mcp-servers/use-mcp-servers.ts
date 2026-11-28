@@ -77,11 +77,17 @@ export function useMcpServers(target: RuntimeClientTarget, withChecks = false): 
       // A check that can't run leaves the rows as the list says them.
       () => undefined
     )
+    // The list or its agents' Arguments changed: the check no longer says how they are now.
+    const stopListening = onMcpServersChanged(() => {
+      live = false
+      setProblems({})
+    }, hostId)
     return () => {
       live = false
+      stopListening()
       cancelMcpServerProblems(host)
     }
-  }, [host, withChecks])
+  }, [host, hostId, withChecks])
 
   return { list, discovered, problems, error, reload }
 }

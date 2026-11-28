@@ -72,7 +72,11 @@ export function BotToolAppRow({
   const signsIn = botToolAppSignsIn(entry)
   const signInAction = useBotToolSignInAction(bot, tool, problem)
   const { started } = signInAction
-  const found = botToolAppCheckFace(problem, started)
+  const found = botToolAppCheckFace(
+    problem,
+    started,
+    signInAction.face === 'needs-sign-in' || signInAction.face === 'sign-in-again'
+  )
   // The same Edit as Settings › Tools: the name to change is the bot's tool's.
   const rename: BotConnectorFix = {
     label: t('settings.bots.edit', 'Edit'),

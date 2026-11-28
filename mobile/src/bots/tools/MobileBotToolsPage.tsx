@@ -32,6 +32,7 @@ import {
 import { MobileBotAddToolPage } from './MobileBotAddToolPage'
 import { MobileBotEditToolPage } from './MobileBotEditToolPage'
 import { MobileBotHostMcpServersRow } from './MobileBotHostMcpServersRow'
+import { botToolFailureWins } from './bot-tool-failure-face'
 import { MobileBotToolPage } from './MobileBotToolPage'
 import { useBotToolsPage, type PhoneBotTools } from './use-bot-tools-page'
 
@@ -105,11 +106,14 @@ export function MobileBotToolsPage(props: {
   online: boolean
   onBack: () => void
   showToast: (message: string, durationMs?: number) => void
+  /** The route's reads (the host's notices, a settings change among them): the tools are read
+   *  again, and checked again when the settings their check ran under changed. */
+  reads?: number
 }) {
   const t = useMobileTranslation()
   const colors = useMobileColors()
   const banner = <MobileBotSettingsOffline hostName={props.hostName} client={props.client} />
-  const page = useBotToolsPage(props.client, props.bot.id)
+  const page = useBotToolsPage(props.client, props.bot.id, 'all', props.reads)
   const [opened, setOpened] = useState<Opened | null>(null)
   const [adding, setAdding] = useState(false)
   useBackClaim(() => {
@@ -273,8 +277,11 @@ export function ToolRow(props: {
   const t = useMobileTranslation()
   const { tool, problem } = props
   const face = botToolSignInFace(tool, problem, false, undefined)
-  const signInLine = face === 'signed-in' ? null : botToolSignInLine(face, t, props.hostName)
-  const signIn = botToolSignInActionLabel(face, t) !== null
+  // A failure says so over the sign-in unless a sign-in that is due may be its fix.
+  const failureWins = botToolFailureWins(problem, face)
+  const signInLine =
+    face === 'signed-in' || failureWins ? null : botToolSignInLine(face, t, props.hostName)
+  const signIn = !failureWins && botToolSignInActionLabel(face, t) !== null
   const trouble =
     problem?.kind === 'failed'
       ? t('bots.tools.wontStart', 'Won’t start')
