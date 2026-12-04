@@ -68,7 +68,8 @@ export function useHarnessSwitcherEntries(
     harnessSwitch.worktreeId,
     chatModel,
     true,
-    paneAgent ?? undefined
+    // The running agent's pane opens on its session list, so its catalog takes no priority slot.
+    paneAgent && paneAgent !== harnessSwitch.activeAgent ? paneAgent : undefined
   )
   const agentOrder = useMemo(
     () =>

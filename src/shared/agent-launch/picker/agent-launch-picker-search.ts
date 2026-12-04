@@ -49,6 +49,17 @@ const pickerModels = (entry: AgentPickerEntry): AgentPickerModel[] => {
   return models
 }
 
+// Why: projected models are kept per entry, so each model is normalized once rather than per keystroke.
+const normalizedModels = new WeakMap<AgentPickerModel, string[]>()
+const modelTokens = (model: AgentPickerModel): string[] => {
+  let words = normalizedModels.get(model)
+  if (!words) {
+    words = tokens([model.id, model.label].join(' '))
+    normalizedModels.set(model, words)
+  }
+  return words
+}
+
 const tokens = (value: string): string[] =>
   value
     .toLowerCase()
@@ -101,7 +112,7 @@ export function searchAgentPickerSetups(
       continue
     }
     for (const model of pickerModels(entry)) {
-      const modelWords = tokens([model.id, model.label].join(' '))
+      const modelWords = modelTokens(model)
       if (!words.some((word) => !score(word, agentWords) && score(word, modelWords))) {
         continue
       }

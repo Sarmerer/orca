@@ -260,6 +260,8 @@ it("opens a picked agent's pane on a fixed-size loading frame, never a stand-in 
   const frame = document.querySelector<HTMLElement>('[data-agent-launch-picker]')
   expect(frame?.hasAttribute('data-picker-loading')).toBe(true)
   expect(commits.every((rows) => rows === '')).toBe(true)
+  // The rail stays, so the running agent is reachable while the picked one loads.
+  expect(screen.getByRole('tab', { name: 'Claude' })).toBeTruthy()
 
   view.rerender(<Harness onCommitRows={(rows) => commits.push(rows)} picked={picked} />)
   const pane = document.querySelector<HTMLElement>('[data-agent-launch-picker]')

@@ -229,7 +229,9 @@ function HarnessSwitcherBody({
   const hasRail = chatEntries.length > 0
   const bodyHeight = hasRail ? SWITCHER_BODY_HEIGHT : undefined
   const frame = (pane: ReactNode): ReactNode => (hasRail ? railPane.frame(pane) : pane)
-  if (opening !== 'ready') {
+  // Only another agent's pane waits on its models; the rail stays, so the running agent is a click away.
+  const paneLoading = opening !== 'ready'
+  if (paneLoading && !hasRail) {
     return <AgentPickerLoadingFrame height={SWITCHER_BODY_HEIGHT} hidden={opening === 'hidden'} />
   }
 
@@ -239,6 +241,8 @@ function HarnessSwitcherBody({
       className="scrollbar-sleek flex min-h-0 flex-col overflow-y-auto [&_[cmdk-list]]:min-h-18 [&_[cmdk-list]]:max-h-[round(down,100%,36px)]! [&_[cmdk-root]]:min-h-28"
       style={{ height: bodyHeight }}
       data-agent-launch-picker="true"
+      data-picker-pending={opening === 'hidden' || undefined}
+      data-picker-loading={paneLoading ? '' : undefined}
       onKeyDownCapture={returnToAgentRail}
     >
       {hasRail ? (
@@ -314,6 +318,12 @@ function HarnessSwitcherBody({
             />
           ) : null}
         </>
+      ) : paneLoading ? (
+        frame(
+          <div role="status" className="flex h-9 items-center px-2.5 text-xs text-muted-foreground">
+            {t('agentPicker.catalogLoading', 'Loading models…')}
+          </div>
+        )
       ) : (
         <NativeChatHarnessAgentModelPane
           key={paneEntry.agent}
