@@ -26,16 +26,21 @@ export function readJournalDomainQueueRevision(db: Database.Database, sessionId:
   }
 }
 
-type WaitingEntry = { messageId: string; position: number }
-type WaitingCacheEntry = { queueRevision: number; entries: WaitingEntry[] }
+const MAX_CACHED_SESSIONS = 256
+
+type WaitingCacheEntry = {
+  epoch: string
+  queueRevision: number
+  positionsById: Map<string, number>
+  orderedIds: readonly string[]
+}
 
 const waitingIndexByDb = new WeakMap<Database.Database, boolean>()
 const waitingCacheByDb = new WeakMap<Database.Database, Map<string, WaitingCacheEntry>>()
-
-const cacheKey = (sessionId: string, epoch: string) => `${sessionId}\0${epoch}`
-
-const compareWaitingEntry = (a: WaitingEntry, b: WaitingEntry) =>
-  a.position - b.position || (a.messageId < b.messageId ? -1 : a.messageId > b.messageId ? 1 : 0)
+const activePriorRevisionByDb = new WeakMap<
+  Database.Database,
+  { sessionId: string; epoch: string; revision: number }
+>()
 
 export function hasJournalWaitingIndex(db: Database.Database): boolean {
   let has = waitingIndexByDb.get(db)
@@ -50,25 +55,56 @@ export function hasJournalWaitingIndex(db: Database.Database): boolean {
   return has
 }
 
-function dbWaitingCache(db: Database.Database): Map<string, WaitingCacheEntry> {
+function storeUpgradedWaitingEntry(
+  db: Database.Database,
+  sessionId: string,
+  entry: WaitingCacheEntry
+): void {
   let cache = waitingCacheByDb.get(db)
   if (!cache) {
     cache = new Map()
     waitingCacheByDb.set(db, cache)
   }
-  return cache
+  cache.delete(sessionId)
+  if (entry.positionsById.size === 0) {
+    return
+  }
+  cache.set(sessionId, entry)
+  if (cache.size > MAX_CACHED_SESSIONS) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) {
+      cache.delete(oldest)
+    }
+  }
 }
 
 export function invalidateUpgradedWaitingCache(db: Database.Database, sessionId: string): void {
-  const cache = waitingCacheByDb.get(db)
-  if (!cache) {
-    return
+  waitingCacheByDb.get(db)?.delete(sessionId)
+}
+
+export function clearUpgradedWaitingCache(db: Database.Database): void {
+  waitingCacheByDb.get(db)?.clear()
+}
+
+/** Captures the pre-command queue revision on upgraded v2 DBs so rolled-back deltas can never pass a revision check. */
+export function beginUpgradedWaitingCommand(db: Database.Database, sessionId: string): () => void {
+  if (hasJournalWaitingIndex(db) || !waitingCacheByDb.get(db)?.has(sessionId)) {
+    return () => {}
   }
-  const prefix = `${sessionId}\0`
-  for (const key of cache.keys()) {
-    if (key.startsWith(prefix)) {
-      cache.delete(key)
-    }
+  const head = db
+    .prepare(
+      'SELECT epoch,queue_revision FROM journal_chat_state WHERE session_id=? AND epoch IS NOT NULL'
+    )
+    .get(sessionId)
+  if (head) {
+    activePriorRevisionByDb.set(db, {
+      sessionId,
+      epoch: String(head.epoch),
+      revision: Number(head.queue_revision)
+    })
+  }
+  return () => {
+    activePriorRevisionByDb.delete(db)
   }
 }
 
@@ -77,19 +113,25 @@ function seedUpgradedWaitingCache(
   sessionId: string,
   epoch: string,
   queueRevision: number
-): WaitingEntry[] {
-  const entries = db
+): readonly string[] {
+  const rows = db
     .prepare(`SELECT message_id, position
       FROM journal_queue_cards INDEXED BY journal_queue_order
       WHERE session_id=? AND epoch=? AND state IN ('waiting','returned') AND state='waiting'
       ORDER BY position, message_id`)
     .all(sessionId, epoch)
-    .map((row) => ({ messageId: String(row.message_id), position: Number(row.position) }))
-  dbWaitingCache(db).set(cacheKey(sessionId, epoch), { queueRevision, entries })
-  return entries
+  const positionsById = new Map<string, number>()
+  const orderedIds: string[] = []
+  for (const row of rows) {
+    const id = String(row.message_id)
+    positionsById.set(id, Number(row.position))
+    orderedIds.push(id)
+  }
+  storeUpgradedWaitingEntry(db, sessionId, { epoch, queueRevision, positionsById, orderedIds })
+  return orderedIds
 }
 
-/** On upgraded v2 DBs without journal_queue_waiting, serves cached ordered waiting IDs from writer memory (0 IPC, 0 returned scans). */
+/** On upgraded v2 DBs without journal_queue_waiting, returns cached ordered waiting IDs with zero allocation on warm hits. */
 export function readUpgradedWaitingCardIds(
   db: Database.Database,
   sessionId: string,
@@ -105,12 +147,11 @@ export function readUpgradedWaitingCardIds(
     return undefined
   }
   const rev = Number(head.queue_revision)
-  const cached = waitingCacheByDb.get(db)?.get(cacheKey(sessionId, epoch))
-  const entries =
-    cached && cached.queueRevision === rev
-      ? cached.entries
-      : seedUpgradedWaitingCache(db, sessionId, epoch, rev)
-  return entries.map((entry) => entry.messageId)
+  const cached = waitingCacheByDb.get(db)?.get(sessionId)
+  if (cached && cached.epoch === epoch && cached.queueRevision === rev) {
+    return cached.orderedIds
+  }
+  return seedUpgradedWaitingCache(db, sessionId, epoch, rev)
 }
 
 export function readJournalDomainWaitingCardCount(
@@ -136,14 +177,15 @@ const INCREMENTAL_QUEUE_COMMANDS = new Set([
   'queue-steer'
 ])
 
-/** Computes scalar waiting count while keeping upgraded v2 writer-local waiting IDs in sync without IPC or extra SQLite scans. */
+/** Computes scalar waiting count while keeping upgraded v2 writer-local waiting IDs in sync in O(k + n log n), zero IPC. */
 export function finishJournalDomainWaitingCardCount(
   db: Database.Database,
   sessionId: string,
   queue: { epoch: string; revision: number },
   operationKind: string,
   cards: readonly { messageId: string; position: number; state: string }[],
-  placements?: readonly { messageId: string; position: number }[]
+  placements?: readonly { messageId: string; position: number }[],
+  priorRevision?: number
 ): number {
   if (hasJournalWaitingIndex(db)) {
     return readJournalDomainWaitingCardCount(db, sessionId, queue.epoch)
@@ -152,54 +194,83 @@ export function finishJournalDomainWaitingCardCount(
     invalidateUpgradedWaitingCache(db, sessionId)
     return seedUpgradedWaitingCache(db, sessionId, queue.epoch, queue.revision).length
   }
-  const key = cacheKey(sessionId, queue.epoch)
-  const cached = waitingCacheByDb.get(db)?.get(key)
-  if (cached && INCREMENTAL_QUEUE_COMMANDS.has(operationKind)) {
-    let entries = cached.entries
+  const active = activePriorRevisionByDb.get(db)
+  const startRev =
+    priorRevision ??
+    (active && active.sessionId === sessionId && active.epoch === queue.epoch
+      ? active.revision
+      : undefined)
+  const cached = waitingCacheByDb.get(db)?.get(sessionId)
+  if (
+    cached &&
+    cached.epoch === queue.epoch &&
+    startRev !== undefined &&
+    cached.queueRevision === startRev &&
+    INCREMENTAL_QUEUE_COMMANDS.has(operationKind)
+  ) {
+    let positionsById = cached.positionsById
+    let mutableIds: string[] | undefined
+    let removedAny = false
     let dirtyOrder = false
-    let copied = false
-    const ensureCopy = () => {
-      if (!copied) {
-        entries = entries.slice()
-        copied = true
+    const ensureMutable = (): string[] => {
+      if (mutableIds === undefined) {
+        positionsById = new Map(positionsById)
+        mutableIds = cached.orderedIds.slice()
       }
+      return mutableIds
     }
     for (const card of cards) {
-      const idx = entries.findIndex((entry) => entry.messageId === card.messageId)
+      const existingPos = positionsById.get(card.messageId)
       if (card.state === 'waiting') {
-        if (idx === -1) {
-          ensureCopy()
-          const tail = entries.at(-1)
-          const next = { messageId: card.messageId, position: card.position }
-          entries.push(next)
-          if (tail && compareWaitingEntry(tail, next) > 0) {
+        if (existingPos === undefined) {
+          const ids = ensureMutable()
+          const tailId = ids.at(-1)
+          const tailPos = tailId === undefined ? undefined : positionsById.get(tailId)
+          positionsById.set(card.messageId, card.position)
+          ids.push(card.messageId)
+          if (
+            tailPos !== undefined &&
+            (tailPos > card.position || (tailPos === card.position && tailId! > card.messageId))
+          ) {
             dirtyOrder = true
           }
-        } else if (entries[idx]!.position !== card.position) {
-          ensureCopy()
-          entries[idx] = { messageId: card.messageId, position: card.position }
+        } else if (existingPos !== card.position) {
+          ensureMutable()
+          positionsById.set(card.messageId, card.position)
           dirtyOrder = true
         }
-      } else if (idx !== -1) {
-        ensureCopy()
-        entries.splice(idx, 1)
+      } else if (existingPos !== undefined) {
+        ensureMutable()
+        positionsById.delete(card.messageId)
+        removedAny = true
       }
     }
     if (placements?.length) {
       for (const placement of placements) {
-        const idx = entries.findIndex((entry) => entry.messageId === placement.messageId)
-        if (idx !== -1 && entries[idx]!.position !== placement.position) {
-          ensureCopy()
-          entries[idx] = { messageId: placement.messageId, position: placement.position }
+        const existingPos = positionsById.get(placement.messageId)
+        if (existingPos !== undefined && existingPos !== placement.position) {
+          ensureMutable()
+          positionsById.set(placement.messageId, placement.position)
           dirtyOrder = true
         }
       }
     }
-    if (dirtyOrder) {
-      entries.sort(compareWaitingEntry)
+    if (removedAny && mutableIds) {
+      mutableIds = mutableIds.filter((id) => positionsById.has(id))
     }
-    dbWaitingCache(db).set(key, { queueRevision: queue.revision, entries })
-    return entries.length
+    if (dirtyOrder && mutableIds) {
+      mutableIds.sort((a, b) => {
+        const diff = positionsById.get(a)! - positionsById.get(b)!
+        return diff !== 0 ? diff : a < b ? -1 : a > b ? 1 : 0
+      })
+    }
+    storeUpgradedWaitingEntry(db, sessionId, {
+      epoch: queue.epoch,
+      queueRevision: queue.revision,
+      positionsById,
+      orderedIds: mutableIds ?? cached.orderedIds
+    })
+    return positionsById.size
   }
   invalidateUpgradedWaitingCache(db, sessionId)
   return readJournalDomainWaitingCardCount(db, sessionId, queue.epoch)

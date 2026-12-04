@@ -3,6 +3,7 @@ import type { JournalForkStages } from './journal-fork-stages'
 import { journalForkStageHeld } from './journal-fork-stage-state'
 import { beginJournalRequestEvents } from './journal-writer-request-events'
 import {
+  beginUpgradedWaitingCommand,
   invalidateUpgradedWaitingCache,
   readJournalDomainWaitingCardCount
 } from './journal-domain-queue-revision'
@@ -21,6 +22,7 @@ export class JournalSqlCommand {
 
   async apply(command: JournalWriterCommand, now: number): Promise<JournalWriterCommit> {
     const finish = beginJournalRequestEvents(this.db, command.facts?.stopSettle)
+    const endWaitingCommand = beginUpgradedWaitingCommand(this.db, command.target.sessionId)
     try {
       if (command.operation.kind === 'fork-install' && !command.forkInstall) {
         throw new Error('fork install requires a completed private stage')
@@ -72,6 +74,7 @@ export class JournalSqlCommand {
       invalidateUpgradedWaitingCache(this.db, command.target.sessionId)
       throw error
     } finally {
+      endWaitingCommand()
       finish()
     }
   }

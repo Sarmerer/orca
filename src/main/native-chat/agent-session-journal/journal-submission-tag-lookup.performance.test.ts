@@ -10,7 +10,8 @@ import { journalDomainInputEligibility } from './journal-domain-input-eligibilit
 import { pruneJournalDomainRetiredPage } from './journal-domain-maintenance'
 import {
   finishJournalDomainWaitingCardCount,
-  readJournalDomainQueueRevision
+  readJournalDomainQueueRevision,
+  readUpgradedWaitingCardIds
 } from './journal-domain-queue-revision'
 import { readJournalDomainUserStopInForce } from './journal-domain-queue-reads'
 import { nextJournalDomainQueueCard } from './journal-domain-submission-consume'
@@ -784,13 +785,22 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     // Ordinary queue-update materializes 0 waiting IDs (0 SQLite scans on upgraded v2; scalar COUNT(*) on fresh).
     preparedSql.length = 0
     expect(
-      finishJournalDomainWaitingCardCount(database, SESSION, rev, 'queue-update', [
-        { messageId: 'wait-tail', position: 1001, state: 'waiting' }
-      ])
+      finishJournalDomainWaitingCardCount(
+        database,
+        SESSION,
+        rev,
+        'queue-update',
+        [{ messageId: 'wait-tail', position: 1001, state: 'waiting' }],
+        undefined,
+        rev.revision
+      )
     ).toBe(65)
     expect(preparedSql.filter((sql) => sql.includes('SELECT message_id'))).toEqual([])
     if (upgradedV2) {
       expect(preparedSql).toEqual([])
+      expect(readUpgradedWaitingCardIds(database, SESSION, EPOCH)).toBe(
+        readUpgradedWaitingCardIds(database, SESSION, EPOCH)
+      )
     }
     preparedSql.length = 0
     expect(
@@ -821,6 +831,19 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       admitTagged('1700000003007-0123456789abcdef0123456789abcdef', false).value
     ).toMatchObject(refused('continuationSuperseded'))
     expect(preparedSql.filter((sql) => sql.includes("AND card.state='waiting'"))).toHaveLength(2)
+    if (upgradedV2) {
+      // Mismatched priorRevision (e.g. post-rollback) rejects stale cached entries and recounts from SQLite.
+      const count = finishJournalDomainWaitingCardCount(
+        database,
+        SESSION,
+        rev,
+        'queue-hold',
+        [],
+        undefined,
+        rev.revision + 99
+      )
+      expect(count).toBe(65)
+    }
     // Lazy card decoding: with 64 waiting cards and an edit lease on card 1, automatic selection decodes 0 card bodies.
     realPrepare('DELETE FROM journal_queue_cards WHERE session_id=? AND epoch=?').run(
       SESSION,
