@@ -847,4 +847,37 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     lookup.restore()
     expect(await h.hostContinuations()).toHaveLength(0)
   })
+
+  it('escalates instead of swallowing 404 when queued coordinator mail is stale', async () => {
+    let returnStale = false
+    const h = await createSupervisedHarness({
+      queuedAgentMessageOwed: () => (returnStale ? 'stale' : 'unavailable')
+    })
+    await h.enqueueQueuedCoordinatorMail('stale coordinator mail')
+    const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+    const realSend = h.host.send.bind(h.host)
+    h.host.send = (caller, params) => ((returnStale = true), realSend(caller, params))
+    await escalateChatWorkerError(failed.failure, h.deps)
+    expect(await h.hostContinuations()).toHaveLength(0)
+    expect(h.coordinatorMail().map((m) => m.type)).toEqual(['escalation'])
+  })
+
+  it('does not let a rejected continuation tag suppress a later 404 when the original notice failed', async () => {
+    const h = await createSupervisedHarness()
+    const first = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+    const realInsert = h.db.insertMessage.bind(h.db)
+    h.db.insertMessage = () => {
+      throw new Error('SQLITE_BUSY')
+    }
+    await escalateChatWorkerError(first.failure, h.deps)
+    h.db.insertMessage = realInsert
+    const [admitted] = await h.hostContinuations()
+    expect(admitted).toBeDefined()
+    await h.rig.settleRejected(admitted!.clientMessageId, 'provider rejected')
+    h.advanceClock(10)
+    const second = await h.appendFailedTurnFromNotice('turn-2', ANTIGRAVITY_NOT_FOUND_WARNING)
+    await escalateChatWorkerError(second.failure, h.deps)
+    expect(await h.hostContinuations()).toHaveLength(1)
+    expect(h.coordinatorMail().map((m) => m.type)).toEqual(['status'])
+  })
 })

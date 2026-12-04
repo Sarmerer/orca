@@ -8,6 +8,7 @@ import { journalDomainLinkedInputs } from './journal-domain-input-populations'
 import { journalDomainQueueRow } from './journal-domain-queue-rows'
 import { nextJournalDomainQueueCard } from './journal-domain-submission-consume'
 import { readJournalDomainQueuePauseContext } from './journal-domain-queue-pauses'
+import { findJournalSubmissionWithTag } from './journal-sql-input-reads'
 import { readJournalSqlUsageLimitCut } from './journal-sql-status-cuts'
 import { failureHoldsMail } from './queued-messages/queued-message-pause'
 import { applyJournalDomainSubmission } from './journal-domain-submission-admission'
@@ -153,7 +154,7 @@ export function applyJournalSqlSendAdmission(
   const settleCarried = () =>
     settleJournalDomainCarriedCards(db, scope, id, carried, { fence: input.fence, savedAt })
   let queue = false
-  let queuedEditHeld = false
+  let queueBlocksWithoutWaking = false
   if (operation.fromAgent || !pendingPromptsAllUnanswerableHere(eligibility.prompts)) {
     queue = eligibility.prompts.length > 0 || eligibility.work.working() || !!eligibility.pending
     if (!queue && operation.fromAgent) {
@@ -179,7 +180,8 @@ export function applyJournalSqlSendAdmission(
         return empty(next)
       }
       queue = next.card !== null
-      queuedEditHeld = next.card !== null && next.editHeld === true
+      queueBlocksWithoutWaking =
+        next.card !== null && (next.editHeld === true || next.owed === 'stale')
     }
   }
   // A message for another agent waits as a card, whose dispatch switches agents right before it.
@@ -196,25 +198,19 @@ export function applyJournalSqlSendAdmission(
   }
   if (input.submissionTag !== undefined) {
     if (queue) {
-      if (queuedEditHeld) {
+      if (queueBlocksWithoutWaking) {
         return empty({
           kind: 'refused',
           refusal: refuse(
             'agent_session_conflict',
             { reason: 'claimConflicted' },
-            'A queued message is currently being edited.'
+            'A queued message blocks continuation without waking the worker.'
           )
         })
       }
       return superseded()
     }
-    const existingTag = db
-      .prepare(
-        `SELECT 1 FROM journal_submission_tags
-         WHERE session_id=? AND epoch=? AND fingerprint=? AND tag=? LIMIT 1`
-      )
-      .get(...scope.prefix, input.payloadFingerprint, input.submissionTag)
-    if (existingTag) {
+    if (findJournalSubmissionWithTag(db, scope, input.payloadFingerprint, input.submissionTag)) {
       return superseded()
     }
   }

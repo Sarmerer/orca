@@ -72,7 +72,9 @@ export function nextJournalDomainQueueCard(
   let cachedUsageLimit: { turnItemId: string; value: boolean } | undefined
   for (;;) {
     const rows = db
-      .prepare(`SELECT card.message_id,card.revision,card.state,card.position,card.payload_json,card.item_owner_json,
+      .prepare(`SELECT card.message_id,card.revision,card.state,card.position,
+      CASE WHEN card.state='waiting' THEN card.payload_json END AS payload_json,
+      CASE WHEN card.state='waiting' THEN card.item_owner_json END AS item_owner_json,
       EXISTS(SELECT 1 FROM journal_edit_leases AS lease
         WHERE lease.session_id=card.session_id AND lease.epoch=card.epoch
           AND lease.message_id=card.message_id AND lease.card_revision=card.revision
@@ -86,12 +88,17 @@ export function nextJournalDomainQueueCard(
       }
       FROM journal_queue_cards AS card WHERE card.session_id=? AND card.epoch=?
         AND card.state IN ('waiting','returned')
+        AND (card.state='waiting' OR EXISTS(SELECT 1 FROM journal_edit_leases AS lease
+          WHERE lease.session_id=card.session_id AND lease.epoch=card.epoch
+            AND lease.message_id=card.message_id AND lease.card_revision=card.revision
+            AND lease.expires_at>?))
         ${after ? 'AND (card.position,card.message_id)>(?,?)' : ''}
       ORDER BY card.position,card.message_id LIMIT 64`)
       .all(
         selection.now,
         target.sessionId,
         target.epoch,
+        selection.now,
         ...(after ? [after.position, after.messageId] : [])
       )
     if (rows.length === 0) {

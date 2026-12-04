@@ -1,3 +1,4 @@
+import type Database from '../../sqlite/sync-database'
 import { agentJournalSubmissionKey } from '../../../shared/agent-session/journal/agent-session-journal-item-key'
 import type {
   JournalInputRead,
@@ -157,6 +158,7 @@ function readInput(
     case 'accepted-after': {
       const row = scope.db
         .prepare(`SELECT 1 FROM journal_submission_attempts
+        ${operation.kind === 'sent-after' ? 'INDEXED BY journal_submission_non_refused' : ''}
         WHERE session_id=? AND epoch=? AND current=1 AND accepted_sequence IS NOT NULL
         ${operation.kind === 'sent-after' ? "AND dispatch_state<>'rejected'" : ''}
         AND accepted_sequence>? LIMIT 1`)
@@ -176,16 +178,12 @@ function readInput(
         )
       }
     case 'submission-with-tag': {
-      const row = scope.db
-        .prepare(`SELECT t.message_id
-        FROM journal_submission_tags t
-        JOIN journal_submission_attempts a INDEXED BY journal_submission_head
-          ON a.session_id=t.session_id AND a.epoch=t.epoch AND a.message_id=t.message_id
-        WHERE t.session_id=? AND t.epoch=? AND t.fingerprint=? AND t.tag=?
-          AND a.current=1 AND a.dispatch_state<>'rejected'
-        ORDER BY t.message_id ASC
-        LIMIT 1`)
-        .get(...scope.prefix, operation.fingerprint, operation.tag)
+      const row = findJournalSubmissionWithTag(
+        scope.db,
+        scope,
+        operation.fingerprint,
+        operation.tag
+      )
       return {
         kind: operation.kind,
         messageId: row ? String(scope.examined(row).message_id) : null
@@ -236,4 +234,23 @@ function latestReceiptSequence(scope: JournalSqlScope): number {
     ORDER BY receipt.cursor_sequence DESC,receipt.message_id DESC LIMIT 1`)
     .get(...scope.prefix)
   return row ? Number(scope.examined(row).cursor_sequence) : 0
+}
+
+/** Shared PK + journal_submission_head lookup for non-rejected current tagged submissions. */
+export function findJournalSubmissionWithTag(
+  db: Database.Database,
+  scope: Pick<JournalSqlScope, 'prefix'>,
+  fingerprint: string,
+  tag: string
+) {
+  return db
+    .prepare(`SELECT t.message_id
+    FROM journal_submission_tags t
+    JOIN journal_submission_attempts a INDEXED BY journal_submission_head
+      ON a.session_id=t.session_id AND a.epoch=t.epoch AND a.message_id=t.message_id
+    WHERE t.session_id=? AND t.epoch=? AND t.fingerprint=? AND t.tag=?
+      AND a.current=1 AND a.dispatch_state<>'rejected'
+    ORDER BY t.message_id ASC
+    LIMIT 1`)
+    .get(...scope.prefix, fingerprint, tag)
 }

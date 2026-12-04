@@ -376,7 +376,7 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     expect(preparedSql.some((sql) => sql.includes('journal_items'))).toBe(false)
     expect(preparedSql.some((sql) => sql.includes('usage_limit'))).toBe(false)
 
-    // Queue card selection with 1 or 65 returned cards also skips failed-turn usage-limit scans.
+    // Queue card selection with 130 returned cards runs 1 SQLite query (skips returned rows in SQL, 0 bodies fetched).
     const insertCard = realPrepare(
       `INSERT INTO journal_queue_cards(
         session_id, epoch, message_id, revision, state, position, payload_json, item_owner_json
@@ -389,8 +389,8 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       deliveryMode: 'queue',
       holdReason: null
     })
-    for (let i = 1; i <= 65; i++) {
-      insertCard.run(SESSION, EPOCH, `ret-${i}`, i, cardPayload)
+    for (let i = 1; i <= 130; i++) {
+      insertCard.run(SESSION, EPOCH, `ret-${i}`, i, 'NOT_VALID_JSON')
     }
     preparedSql.length = 0
     expect(
@@ -403,6 +403,35 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       })
     ).toEqual({ kind: 'selected', card: null })
     expect(preparedSql.some((sql) => sql.includes('journal_items'))).toBe(false)
+    expect(preparedSql.filter((sql) => sql.includes('journal_queue_cards'))).toHaveLength(1)
+
+    // sent-after uses covering index journal_submission_non_refused and skips rejected rows.
+    const sentAfterPlan = realPrepare(
+      `EXPLAIN QUERY PLAN
+       SELECT 1 FROM journal_submission_attempts
+       INDEXED BY journal_submission_non_refused
+       WHERE session_id=? AND epoch=? AND current=1 AND accepted_sequence IS NOT NULL
+         AND dispatch_state<>'rejected' AND accepted_sequence>? LIMIT 1`
+    )
+      .all(SESSION, EPOCH, 0)
+      .map((row) => String(row.detail ?? ''))
+      .join('\n')
+    expect(sentAfterPlan).toContain('USING INDEX journal_submission_non_refused')
+    const insertRejected = realPrepare(
+      `INSERT INTO journal_submission_attempts(
+        session_id, epoch, message_id, attempt_sequence, attempt_index, current, item_id,
+        ordinal, submitted_at, accepted_sequence, fingerprint, dispatch_state, admitted_personal, payload_json
+      ) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, 'rejected', 0, '{}')`
+    )
+    for (let i = 1; i <= 200; i++) {
+      insertRejected.run(SESSION, EPOCH, `rej-${i}`, i, `orca:rej-${i}`, i, i, i + 10, FINGERPRINT)
+    }
+    const sentAfterScope = new JournalSqlScope(database, SESSION, EPOCH)
+    expect(readJournalSqlInput(sentAfterScope, { kind: 'sent-after', sequence: 0 })).toEqual({
+      kind: 'sent-after',
+      answer: false
+    })
+    expect(sentAfterScope.work.rows).toBe(0)
 
     // Lazy card decoding: with 64 waiting cards and an edit lease on card 1, automatic selection decodes 0 card bodies.
     realPrepare('DELETE FROM journal_queue_cards WHERE session_id=? AND epoch=?').run(
