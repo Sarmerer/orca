@@ -9,6 +9,7 @@ import { deleteJournalDomainChatRowsPage } from './journal-domain-import-discard
 import { journalDomainInputEligibility } from './journal-domain-input-eligibility'
 import { pruneJournalDomainRetiredPage } from './journal-domain-maintenance'
 import {
+  beginUpgradedWaitingCommand,
   finishJournalDomainWaitingCardCount,
   readJournalDomainQueueRevision,
   readUpgradedWaitingCardIds
@@ -780,27 +781,23 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       insertTailWait.run(SESSION, EPOCH, `wait-tail-${i}`, 2000 + i, 'NOT_VALID_JSON')
     }
     insertLease.run(SESSION, EPOCH, 'edit-late', 'ret-after', 1_800_000_000_000)
+    const finishCount = finishJournalDomainWaitingCardCount
     const rev = readJournalDomainQueueRevision(database, SESSION)
-    expect(finishJournalDomainWaitingCardCount(database, SESSION, rev, 'open', [])).toBe(65)
-    // Ordinary queue-update materializes 0 waiting IDs (0 SQLite scans on upgraded v2; scalar COUNT(*) on fresh).
+    expect(finishCount(database, SESSION, rev, 'open', [])).toBe(65)
     preparedSql.length = 0
-    expect(
-      finishJournalDomainWaitingCardCount(
-        database,
-        SESSION,
-        rev,
-        'queue-update',
-        [{ messageId: 'wait-tail', position: 1001, state: 'waiting' }],
-        undefined,
-        rev.revision
-      )
-    ).toBe(65)
+    const tail = [{ messageId: 'wait-tail', position: 1001, state: 'waiting' }]
+    expect(finishCount(database, SESSION, rev, 'queue-update', tail, undefined, rev.revision)).toBe(
+      65
+    )
     expect(preparedSql.filter((sql) => sql.includes('SELECT message_id'))).toEqual([])
     if (upgradedV2) {
       expect(preparedSql).toEqual([])
-      expect(readUpgradedWaitingCardIds(database, SESSION, EPOCH)).toBe(
-        readUpgradedWaitingCardIds(database, SESSION, EPOCH)
-      )
+      const warmIds = readUpgradedWaitingCardIds(database, SESSION, EPOCH)
+      expect(readUpgradedWaitingCardIds(database, SESSION, EPOCH)).toBe(warmIds)
+      preparedSql.length = 0
+      beginUpgradedWaitingCommand(database, SESSION, 'item')()
+      beginUpgradedWaitingCommand(database, SESSION, 'steps')()
+      expect(preparedSql).toEqual([])
     }
     preparedSql.length = 0
     expect(
@@ -832,17 +829,9 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     ).toMatchObject(refused('continuationSuperseded'))
     expect(preparedSql.filter((sql) => sql.includes("AND card.state='waiting'"))).toHaveLength(2)
     if (upgradedV2) {
-      // Mismatched priorRevision (e.g. post-rollback) rejects stale cached entries and recounts from SQLite.
-      const count = finishJournalDomainWaitingCardCount(
-        database,
-        SESSION,
-        rev,
-        'queue-hold',
-        [],
-        undefined,
-        rev.revision + 99
-      )
-      expect(count).toBe(65)
+      expect(
+        finishCount(database, SESSION, rev, 'queue-hold', [], undefined, rev.revision + 99)
+      ).toBe(65)
     }
     // Lazy card decoding: with 64 waiting cards and an edit lease on card 1, automatic selection decodes 0 card bodies.
     realPrepare('DELETE FROM journal_queue_cards WHERE session_id=? AND epoch=?').run(

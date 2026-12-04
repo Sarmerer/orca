@@ -22,7 +22,11 @@ export class JournalSqlCommand {
 
   async apply(command: JournalWriterCommand, now: number): Promise<JournalWriterCommit> {
     const finish = beginJournalRequestEvents(this.db, command.facts?.stopSettle)
-    const endWaitingCommand = beginUpgradedWaitingCommand(this.db, command.target.sessionId)
+    const endWaitingCommand = beginUpgradedWaitingCommand(
+      this.db,
+      command.target.sessionId,
+      command.operation.kind
+    )
     try {
       if (command.operation.kind === 'fork-install' && !command.forkInstall) {
         throw new Error('fork install requires a completed private stage')

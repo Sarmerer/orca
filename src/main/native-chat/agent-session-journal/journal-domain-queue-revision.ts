@@ -86,9 +86,30 @@ export function clearUpgradedWaitingCache(db: Database.Database): void {
   waitingCacheByDb.get(db)?.clear()
 }
 
-/** Captures the pre-command queue revision on upgraded v2 DBs so rolled-back deltas can never pass a revision check. */
-export function beginUpgradedWaitingCommand(db: Database.Database, sessionId: string): () => void {
-  if (hasJournalWaitingIndex(db) || !waitingCacheByDb.get(db)?.has(sessionId)) {
+const INCREMENTAL_QUEUE_COMMANDS = new Set([
+  'queue-insert',
+  'queue-update',
+  'queue-hold',
+  'queue-withdraw',
+  'queue-move',
+  'queue-steer'
+])
+
+/** Captures the pre-command revision only for queue/edit-lease commands on warm upgraded v2 caches, evicting stale post-rollback entries. */
+export function beginUpgradedWaitingCommand(
+  db: Database.Database,
+  sessionId: string,
+  operationKind: string
+): () => void {
+  if (
+    (!INCREMENTAL_QUEUE_COMMANDS.has(operationKind) && operationKind !== 'edit-lease') ||
+    hasJournalWaitingIndex(db)
+  ) {
+    return () => {}
+  }
+  const cache = waitingCacheByDb.get(db)
+  const cached = cache?.get(sessionId)
+  if (!cached) {
     return () => {}
   }
   const head = db
@@ -96,13 +117,21 @@ export function beginUpgradedWaitingCommand(db: Database.Database, sessionId: st
       'SELECT epoch,queue_revision FROM journal_chat_state WHERE session_id=? AND epoch IS NOT NULL'
     )
     .get(sessionId)
-  if (head) {
-    activePriorRevisionByDb.set(db, {
-      sessionId,
-      epoch: String(head.epoch),
-      revision: Number(head.queue_revision)
-    })
+  if (!head) {
+    cache!.delete(sessionId)
+    return () => {}
   }
+  const epoch = String(head.epoch)
+  const revision = Number(head.queue_revision)
+  if (cached.epoch !== epoch || cached.queueRevision !== revision) {
+    // Evict immediately so a subsequent revision bump (e.g. edit-lease) can never reuse a rolled-back revision.
+    cache!.delete(sessionId)
+    return () => {}
+  }
+  if (operationKind === 'edit-lease') {
+    return () => {}
+  }
+  activePriorRevisionByDb.set(db, { sessionId, epoch, revision })
   return () => {
     activePriorRevisionByDb.delete(db)
   }
@@ -147,8 +176,11 @@ export function readUpgradedWaitingCardIds(
     return undefined
   }
   const rev = Number(head.queue_revision)
-  const cached = waitingCacheByDb.get(db)?.get(sessionId)
+  const cache = waitingCacheByDb.get(db)
+  const cached = cache?.get(sessionId)
   if (cached && cached.epoch === epoch && cached.queueRevision === rev) {
+    cache!.delete(sessionId)
+    cache!.set(sessionId, cached)
     return cached.orderedIds
   }
   return seedUpgradedWaitingCache(db, sessionId, epoch, rev)
@@ -167,15 +199,6 @@ export function readJournalDomainWaitingCardCount(
     .get(sessionId, epoch)
   return Number(row?.count ?? 0)
 }
-
-const INCREMENTAL_QUEUE_COMMANDS = new Set([
-  'queue-insert',
-  'queue-update',
-  'queue-hold',
-  'queue-withdraw',
-  'queue-move',
-  'queue-steer'
-])
 
 /** Computes scalar waiting count while keeping upgraded v2 writer-local waiting IDs in sync in O(k + n log n), zero IPC. */
 export function finishJournalDomainWaitingCardCount(
