@@ -1,7 +1,12 @@
 import { createFreshInputAdmission } from './structured-agent-session-fresh-input-admission'
+import { accountAdmissionFor } from './structured-agent-session-account-admission'
 import { StructuredAgentSessionInputNotAdmitted } from './structured-agent-session-input-admission'
 import { waitForPromiseWithSignal } from '../../../../shared/concurrency/abort-signal-reason'
-import type { AgentJournalSubmission } from '../../../../shared/agent-session/journal/agent-session-journal-types'
+import type {
+  AgentJournalMessageItem,
+  AgentJournalSubmission
+} from '../../../../shared/agent-session/journal/agent-session-journal-types'
+import { agentJournalSubmissionKey } from '../../../../shared/agent-session/journal/agent-session-journal-item-key'
 import { agentSessionFailureFact } from '../../../../shared/agent-session/failures/agent-session-failure'
 import { continuingStructuredAgentSessionInput } from './structured-agent-session-handing-over'
 import type { StructuredAgentSessionDeliveryLoopDeps } from './structured-agent-session-delivery-loop-deps'
@@ -38,10 +43,23 @@ export async function beginStructuredAgentSessionInputHandover(
   session: StructuredAgentSessionHostSession,
   awaitedChild: StructuredAgentSessionProviderChild,
   next: AgentJournalSubmission,
-  isDisposed: () => boolean
+  isDisposed: () => boolean,
+  joinsRunningTurn = false
 ): Promise<StructuredAgentSessionPendingHandover | null> {
   let binding = awaitedChild
   let recorder = deps.recordRanOptions?.(sessionId, binding.fence)
+  let admittedBody: AgentJournalMessageItem | null = null
+  const announceOnce = (body?: AgentJournalMessageItem) => {
+    const resolved = body ?? admittedBody
+    if (resolved) {
+      accountAdmissionFor(deps.sessions)?.announceAdmitted(
+        sessionId,
+        next,
+        resolved,
+        joinsRunningTurn
+      )
+    }
+  }
   const ownsInput = () => deps.sessions.get(sessionId) === session
   const isBound = () => deps.sessions.get(sessionId) === session && session.child === binding
   const isCurrent = () => isBound() && !binding.close
@@ -71,6 +89,12 @@ export async function beginStructuredAgentSessionInputHandover(
     })
     return null
   }
+  const rawBody = await session.journal.reads.itemBody(
+    agentJournalSubmissionKey(next.clientMessageId)
+  )
+  if (rawBody?.kind === 'message') {
+    admittedBody = rawBody
+  }
   const failureTextContext = await deps.failureTextContext(sessionId)
   return beginSubmissionHandover(
     {
@@ -92,7 +116,8 @@ export async function beginStructuredAgentSessionInputHandover(
         next,
         () => binding,
         validate,
-        toolsRefresh
+        toolsRefresh,
+        () => announceOnce()
       ),
       continueInput: async (signal, rebind, reason = 'auto') => {
         const failed = (
@@ -114,7 +139,7 @@ export async function beginStructuredAgentSessionInputHandover(
           const mode = await waitForPromiseWithSignal(
             deps.serialize(sessionId, async () => {
               await validate(signal)
-              return reason === 'tools' || reason === 'replaced'
+              return reason === 'tools' || reason === 'replaced' || reason === 'account'
                 ? null
                 : deps.immediatePermission?.(sessionId)
             }),
@@ -156,6 +181,21 @@ export async function beginStructuredAgentSessionInputHandover(
               ) {
                 throw new Error('input continuation no longer owns its submission')
               }
+              if (reason === 'account') {
+                const retired = await accountAdmissionFor(deps.sessions)?.retireForAccountChange(
+                  sessionId,
+                  binding,
+                  next.clientMessageId
+                )
+                if (!retired) {
+                  return 'hold' as const
+                }
+                if (session.child === binding && !binding.close) {
+                  return null
+                }
+                signal?.throwIfAborted()
+                return deps.startProviderChild(sessionId, next.clientMessageId)
+              }
               const latest = deps.immediatePermission?.(sessionId)
               const permissionAcquire =
                 (reason === 'auto' && latest === 'auto') ||
@@ -187,6 +227,9 @@ export async function beginStructuredAgentSessionInputHandover(
             }),
             signal
           )
+          if (claim === 'hold') {
+            return { kind: 'hold' }
+          }
           if (!claim) {
             return { kind: 'ready', isCurrent }
           }
@@ -273,6 +316,16 @@ export async function beginStructuredAgentSessionInputHandover(
       workChanged: () => deps.workChanged?.(sessionId),
       holdClosedInput: (id, fence, cause) =>
         deps.holdClosedInput?.(sessionId, id, fence, cause) ?? Promise.resolve(),
+      holdForAccountMove: async (id, fence) => {
+        await accountAdmissionFor(deps.sessions)?.holdSubmission(
+          sessionId,
+          { clientMessageId: id, fence },
+          { handedOver: true }
+        )
+      },
+      onAdmitted: (body) => announceOnce(body),
+      onHandoverFinished: () =>
+        accountAdmissionFor(deps.sessions)?.clearContinuation(sessionId, next.clientMessageId),
       settleEndedInput: async (owner) => {
         if (session.lastEndedChild && sameProviderChild(session.lastEndedChild, binding)) {
           await deps.settleLeftovers?.(sessionId, owner)

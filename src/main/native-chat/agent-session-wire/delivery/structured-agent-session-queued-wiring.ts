@@ -6,6 +6,7 @@ import type {
 import { structuredAgentSessionConversationFence } from '../host/structured-agent-session-provider-child'
 import { captureHostStructuredAgentSessionWork } from '../observations/structured-agent-session-read-work'
 import { StructuredAgentSessionQueuedMessageDrain } from './structured-agent-session-queued-messages'
+import { accountAdmissionFor } from './structured-agent-session-account-admission'
 import { commitPendingStructuredAgentSessionProviderSwitch } from '../operations/structured-agent-session-provider-switch'
 import { stageQueuedStructuredAgentSessionTarget } from '../operations/structured-agent-session-queued-target-commit'
 import { isAgentSessionProviderSwitchReleased } from '../../../../shared/agent-session/lifecycle/provider-switch/agent-session-provider-switch-release'
@@ -56,6 +57,7 @@ export function wireStructuredAgentSessionQueuedMessages(
     keptAgentPending,
     captureSelection: async (sessionId, journal) => {
       const ctx = context()
+      const accountState = await accountAdmissionFor(sessions)?.prepareForQueuedClaim(sessionId)
       const stopping = await ctx.readStopping(sessionId)
       const child = sessions.get(sessionId)?.child
       const record = ctx.deps.store.getRecord(sessionId)
@@ -91,13 +93,13 @@ export function wireStructuredAgentSessionQueuedMessages(
             ctx.deps.agents.capabilities(record.provider)?.steering) !== 'queue',
         ...(record?.providerSwitchedAt
           ? { ignoreCardOptionsBefore: record.providerSwitchedAt }
-          : {})
+          : {}),
+        ...(accountState === 'hold-fresh' ? { holdFreshAccountMove: true as const } : {})
       }
     },
     submissionReceipt: (sessionId) => context().deps.store.submissionReceipt(sessionId),
     queuedAgentMessageOwed: (sessionId, from) =>
       context().deps.queuedAgentMessageOwed?.(sessionId, from) ?? 'owed',
-    onMessageAdmitted: (message) => context().deps.onMessageAdmitted?.(message),
     commitPendingProviderSwitch: (sessionId) =>
       commitPendingStructuredAgentSessionProviderSwitch(context(), sessionId),
     stageTargetSelection: (sessionId, target, clientMessageId, closed) =>

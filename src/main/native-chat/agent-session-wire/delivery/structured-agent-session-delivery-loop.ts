@@ -4,6 +4,7 @@ import type { StructuredAgentSessionDeliveryLoopDeps } from './structured-agent-
 // Recover earlier-process queued sends before any handover; running commands block input.
 
 import { beginStructuredAgentSessionInputHandover } from './structured-agent-session-input-handover'
+import { accountAdmissionFor } from './structured-agent-session-account-admission'
 import { agentSessionFailureFact } from '../../../../shared/agent-session/failures/agent-session-failure'
 import type { StructuredAgentSessionStartClaim } from '../startup/structured-agent-session-agent-start'
 import type { StructuredAgentSessionProviderChildIdentity } from '../host/structured-agent-session-host-types'
@@ -295,13 +296,26 @@ export class StructuredAgentSessionDeliveryLoop {
     if (session.child !== awaitedChild) {
       return 'continue'
     }
+    const accountDecision = await accountAdmissionFor(this.deps.sessions)?.commitOrHoldAtDelivery(
+      sessionId,
+      awaitedChild,
+      next
+    )
+    if (accountDecision === 'stop') {
+      return this.stop(sessionId)
+    }
+    if (accountDecision === 'continue' || session.child !== awaitedChild) {
+      return 'continue'
+    }
+    const joinsRunningTurn = work?.activeTurnId() !== null && work?.activeTurnId() !== undefined
     const pending = await beginStructuredAgentSessionInputHandover(
       this.deps,
       sessionId,
       session,
       awaitedChild,
       next,
-      () => this.disposed
+      () => this.disposed,
+      joinsRunningTurn
     )
     return pending ?? 'continue'
   }

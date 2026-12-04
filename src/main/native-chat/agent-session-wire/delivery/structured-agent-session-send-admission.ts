@@ -3,7 +3,8 @@ import type { AgentSessionSendResult } from '../../../../shared/agent-session/ag
 import type { StructuredAgentId } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
 import {
   USER_MESSAGE_SOURCE,
-  AGENT_MESSAGE_SOURCE
+  AGENT_MESSAGE_SOURCE,
+  orchestrationMailNotice
 } from '../../../../shared/agent-session/journal/agent-session-message-source'
 import { agentSessionSendBodyFingerprint } from '../../../../shared/agent-session/requests/structured-agent-session-send-mutation'
 import type { StructuredAgentSessionTargetSelection } from '../../../../shared/agent-session/requests/structured-agent-session-send-mutation'
@@ -21,6 +22,7 @@ import {
 } from '../operations/structured-agent-session-turns'
 import { captureStructuredExecutionOptions } from '../options/structured-agent-session-execution-options'
 import { isAgentSessionProviderSwitchReleased } from '../../../../shared/agent-session/lifecycle/provider-switch/agent-session-provider-switch-release'
+import { accountAdmissionFor } from './structured-agent-session-account-admission'
 
 export type StructuredSendAdmissionParams = {
   envelope: { clientOperationId: string; expectedRuntimeFence?: number | null }
@@ -33,6 +35,7 @@ export type StructuredSendAdmissionParams = {
   targetSelection?: StructuredAgentSessionTargetSelection
   userSend?: true
   personsMessage?: true
+  continuation?: true
   usageLimitContinuationOfTurnItemId?: string
   usageLimitContinuation?: { turnItemId: string; resetsAt: number; resetFromSwitch: true }
   expectedContinuationLaunch?: JournalContinuationLaunch
@@ -119,6 +122,19 @@ export async function admitStructuredAgentSessionSend(
     : params.body.from
       ? AGENT_MESSAGE_SOURCE
       : undefined
+  const isContinuation =
+    params.continuation === true || params.usageLimitContinuationOfTurnItemId !== undefined
+  const isFreshSend =
+    fromPerson && !isContinuation && !params.body.command && !orchestrationMailNotice(params.body.from)
+  let forceQueue = false
+  let passesAccountMoveCards = false
+  const accountAdmission = accountAdmissionFor(context.sessions)
+  if (params.usageLimitContinuationOfTurnItemId !== undefined && accountAdmission) {
+    passesAccountMoveCards = await accountAdmission.shouldPassAccountMoveCards(ctx.sessionId)
+  } else if (isFreshSend && !queueOnly && accountAdmission) {
+    forceQueue = (await accountAdmission.prepareForFreshSend(ctx.sessionId)) === 'wait'
+  }
+  const fence = context.deps.store.getConversation(ctx.sessionId)?.currentFence ?? ctx.fence
   let refused: { error: unknown } | undefined
   try {
     const commit = await ctx.journal.write(
@@ -128,7 +144,7 @@ export async function admitStructuredAgentSessionSend(
           clientMessageId: params.envelope.clientOperationId,
           body: params.body,
           payloadFingerprint: agentSessionSendBodyFingerprint(ctx.sessionId, params.body),
-          fence: ctx.fence,
+          fence,
           handoverRecorded: true,
           origin: params.userSend ? 'client' : 'host',
           ...(params.usageLimitContinuation
@@ -140,11 +156,13 @@ export async function admitStructuredAgentSessionSend(
         },
         fromPerson,
         fromAgent: !fromPerson && params.body.from !== undefined,
-        // Never steer a message meant for a newly selected harness into the old harness's running turn.
+        // Never steer a message meant for a newly selected harness or account into the outgoing turn.
         deliveryMode:
-          pendingSwitch || targetSelection || params.delivery === 'queue-if-active'
+          pendingSwitch || targetSelection || forceQueue || params.delivery === 'queue-if-active'
             ? 'queue'
             : 'steer',
+        ...(forceQueue ? { forceQueue: true } : {}),
+        ...(passesAccountMoveCards ? { passesAccountMoveCards: true } : {}),
         ...(queueOnly ? { queueOnly: true } : {}),
         ...(params.usageLimitContinuationOfTurnItemId !== undefined
           ? { continuationOfTurnItemId: params.usageLimitContinuationOfTurnItemId }

@@ -14,7 +14,6 @@ import type {
   AgentSessionSendResult
 } from '../../../../shared/agent-session/agent-session-wire'
 import type { AgentJournalMessageItem } from '../../../../shared/agent-session/journal/agent-session-journal-types'
-import { sendTellingAdmitted } from './structured-agent-session-message-admitted'
 import type {
   AgentSessionThreadGoalChange,
   AgentSessionThreadGoalResult
@@ -45,6 +44,7 @@ import {
   admitStructuredAgentSessionSend,
   type StructuredSendAdmissionParams
 } from '../delivery/structured-agent-session-send-admission'
+import { accountAdmissionFor } from '../delivery/structured-agent-session-account-admission'
 import { cancelStructuredAgentSessionPrompt } from './structured-agent-session-prompt-cancel'
 import { mutateWithChatStop } from './structured-agent-session-chat-stop'
 import {
@@ -76,13 +76,20 @@ export function sendStructuredAgentSessionTurn(
     userSend?: true
     /** Host-origin personal text, including launch prompts; other agents carry from instead. */
     personsMessage?: true
+    /** Restart recovery: resumes interrupted work, bringing no new message. */
+    continuation?: true
+    usageLimitContinuationOfTurnItemId?: string
     beforeRun?: () => void | Promise<void>
     /** The journal has the message: called as soon as its admission commits. */
     admitted?: () => void
-  } & Parameters<typeof sendTellingAdmitted>[2] &
-    Pick<
+  } & Pick<
       StructuredSendAdmissionParams,
-      'expectedContinuationLaunch' | 'expectedEpoch' | 'admitting'
+      | 'optionsAgent'
+      | 'targetSelection'
+      | 'usageLimitContinuation'
+      | 'expectedContinuationLaunch'
+      | 'expectedEpoch'
+      | 'admitting'
     >,
   arrival?: Parameters<typeof sendPreparation>[2]
 ): Promise<AgentSessionMutationResult<AgentSessionSendResult>> {
@@ -111,12 +118,20 @@ export function sendStructuredAgentSessionTurn(
             )
           }
           try {
-            const sent = await sendTellingAdmitted(context.deps, record, params, ctx, () =>
-              admitStructuredAgentSessionSend(context, ctx, params)
-            )
+            const isContinuation =
+              params.continuation === true ||
+              params.usageLimitContinuationOfTurnItemId !== undefined
+            const accountAdmission = accountAdmissionFor(context.sessions)
+            if (isContinuation) {
+              accountAdmission?.markContinuation(ctx.sessionId, params.envelope.clientOperationId)
+            }
+            const sent = await admitStructuredAgentSessionSend(context, ctx, params)
             if (sent.ok) {
               params.admitted?.()
             } else {
+              if (isContinuation) {
+                accountAdmission?.clearContinuation(ctx.sessionId, params.envelope.clientOperationId)
+              }
               forgetNativeChatPrompt(ctx.journal, params.envelope.clientOperationId)
             }
             return sent
@@ -125,6 +140,7 @@ export function sendStructuredAgentSessionTurn(
             const submission = await ctx.journal.reads.submission(id)
             const queued = await ctx.journal.queuedMessages.get(id)
             if (!submission && !queued) {
+              accountAdmissionFor(context.sessions)?.clearContinuation(ctx.sessionId, id)
               forgetNativeChatPrompt(ctx.journal, id)
             }
             throw error

@@ -293,6 +293,12 @@ export type StructuredAgentSessionHostDeps = {
     record: AgentSessionRecord,
     purpose?: 'read' | 'identity'
   ) => Promise<AgentSessionAccountHome | null>
+  /** Event-driven wakes for chats whose fresh sends wait on an account move; absent: re-checked on journal activity. */
+  accountMoveWakes?: {
+    selection?: () => readonly unknown[]
+    dispatchKey?: (sessionId: string) => string
+    subscribe: (listener: (edge: StructuredAgentSessionAccountMoveEdge) => void) => () => void
+  }
   /** The MCP servers a chat's agent launched with from Orca (a bot's own, the host list's), against
    *  what its next launch would get; a chat that got none never refreshes for tools. */
   launchTools?: {
@@ -357,6 +363,9 @@ export type AgentSessionHandoverContext = StructuredAgentSessionCommandHandoverC
     fence: number,
     cause: UnsentSendHold['cause']
   ) => Promise<void>
+  holdForAccountMove?: (clientMessageId: string, fence: number) => Promise<void>
+  onAdmitted?: (body: AgentJournalMessageItem) => void
+  onHandoverFinished?: () => void
   settleEndedInput?: (owner: () => void) => Promise<void>
   /** A message the agent took: a chat keeps, where it has none saved, the options it ran. */
   recordRanOptions?: ReturnType<StructuredAgentSessionRanRecorder>
@@ -398,6 +407,10 @@ export type AdmittedMessage = {
   /** Sent into the running turn rather than opening one. */
   joinsRunningTurn: boolean
 }
+
+export type StructuredAgentSessionAccountMoveEdge =
+  | { kind: 'account' }
+  | { kind: 'dispatch'; ended: readonly string[] }
 
 export type { StructuredAgentSessionLifetimeContext } from '../termination/structured-agent-session-host-lifetime'
 export type { StructuredAgentSessionAttachContext } from '../acquisition/structured-agent-session-attach-context'

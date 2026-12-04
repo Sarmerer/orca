@@ -2,6 +2,8 @@
 // Published cards own rendered text; mutation answers carry none.
 
 import { queuedCardOptionsSupersededByProviderSwitch } from '../../../../shared/agent-session/lifecycle/provider-switch/agent-session-provider-switch'
+import { orchestrationMailNotice } from '../../../../shared/agent-session/journal/agent-session-message-source'
+import { accountAdmissionFor } from './structured-agent-session-account-admission'
 import { contextStructuredAgentSessionCurrentWork } from '../observations/structured-agent-session-current-work'
 import { isSystemMailWithdrawalCaller } from '../../agent-session-journal/writing/mail-withdrawal-receipts'
 import type { AgentJournalSubmission } from '../../../../shared/agent-session/journal/agent-session-journal-types'
@@ -161,7 +163,17 @@ export function sendQueuedStructuredAgentMessage(
         const card = (await ctx.journal.queuedMessages.steerWhenReady(messageId)) ?? row
         return { ok: true, value: { clientMessageId: operationId, queued: queuedReceipt(card) } }
       }
+      const accountAdmission = accountAdmissionFor(context.sessions)
+      if (
+        !row.body.command &&
+        !orchestrationMailNotice(row.body.from) &&
+        accountAdmission &&
+        (await accountAdmission.prepareForFreshSend(ctx.sessionId)) === 'wait'
+      ) {
+        return { ok: true, value: { clientMessageId: operationId, queued: queuedReceipt(row) } }
+      }
       const submissionId = operationId
+      const fence = context.deps.store.getConversation(ctx.sessionId)?.currentFence ?? ctx.fence
       try {
         const owed = admitQueuedMessage(context.deps, ctx.sessionId, messageId, row.body)
         const effectiveOptions =
@@ -176,7 +188,7 @@ export function sendQueuedStructuredAgentMessage(
             payloadFingerprint: row.fingerprint,
             body: row.body,
             ...(effectiveOptions ? { options: effectiveOptions } : {}),
-            fence: ctx.fence,
+            fence,
             handoverRecorded: true
           },
           { messageId, expect: row.state, ...(owed && { owed }) },

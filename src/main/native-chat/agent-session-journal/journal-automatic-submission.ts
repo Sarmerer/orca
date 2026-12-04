@@ -22,6 +22,8 @@ export type JournalAutomaticSelection = {
   mailJoinsTurn: boolean
   /** Journal cursor of the most recent harness switch; cards queued earlier drop stale provider options. */
   ignoreCardOptionsBefore?: AgentSessionJournalPosition
+  /** Outgoing account still owes work: skip fresh cards so only mail for the outgoing account runs. */
+  holdFreshAccountMove?: true
 }
 
 /** The queued card a host guard passed; a guarded claim takes only this card. */
