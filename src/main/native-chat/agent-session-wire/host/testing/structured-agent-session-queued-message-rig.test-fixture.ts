@@ -141,7 +141,8 @@ export async function createQueuedMessageTestRig(
       envelope: { ...sent, expectedRuntimeFence: options?.fence ?? 1 },
       ...fields,
       body,
-      ...(options?.internal ? {} : { userSend: true as const })
+      ...(options?.internal ? {} : { userSend: true as const }),
+      ...(options?.replyWaitsForSettlement ? { replyWaitsForSettlement: true as const } : {})
     })
     return { id: clientOperationId, result }
   }

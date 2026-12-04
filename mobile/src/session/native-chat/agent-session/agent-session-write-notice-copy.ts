@@ -31,12 +31,30 @@ function writeNoticeSentences(
   t: Translate,
   hostUpdate: string | undefined
 ): (sentence: AgentSessionWriteNoticeSentence) => string {
-  const sentences = baseWriteNoticeSentences(t)
+  const sentences = mobileWriteNoticeSentences(t)
   const update = hostUpdate ? `${hostUpdate}${sentenceStop(hostUpdate)}` : null
   return (sentence) => {
     const named = HOST_UPDATE_SENTENCES[sentence]
     return update && named ? named(t, update) : sentences[sentence]()
   }
+}
+
+// Built once per translator: a formatter call per returned card must not rebuild every sentence.
+const baseSentencesByTranslator = new WeakMap<
+  Translate,
+  Record<AgentSessionWriteNoticeSentence, () => string>
+>()
+
+/** Every write-notice sentence for this translator, built on first use. */
+export function mobileWriteNoticeSentences(
+  t: Translate
+): Record<AgentSessionWriteNoticeSentence, () => string> {
+  let sentences = baseSentencesByTranslator.get(t)
+  if (!sentences) {
+    sentences = baseWriteNoticeSentences(t)
+    baseSentencesByTranslator.set(t, sentences)
+  }
+  return sentences
 }
 
 function baseWriteNoticeSentences(

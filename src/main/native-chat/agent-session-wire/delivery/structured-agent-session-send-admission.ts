@@ -36,6 +36,8 @@ export type StructuredSendAdmissionParams = {
   selection?: Readonly<Record<string, string>>
   optionsAgent?: StructuredAgentId
   targetSelection?: StructuredAgentSessionTargetSelection
+  /** The caller's reply waits for the send to settle, so a pick's send keeps its queue receipt. */
+  replyWaitsForSettlement?: true
   userSend?: true
   personsMessage?: true
   usageLimitContinuationOfTurnItemId?: string
@@ -109,6 +111,7 @@ export async function admitStructuredAgentSessionSend(
     targetSelection.agent === record?.provider &&
     !targetSelection.options &&
     !targetSelection.permissionMode &&
+    !params.replyWaitsForSettlement &&
     !pendingSwitch &&
     ctx.journal.queuedMessages.waitingCount() === 0 &&
     !context.sessions.get(ctx.sessionId)?.pickResolving

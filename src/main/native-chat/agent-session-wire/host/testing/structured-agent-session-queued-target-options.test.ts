@@ -276,3 +276,20 @@ it("keeps an own-agent pick, as before picks, while only a newer build's approva
     targetSelection: { agent: 'claude' }
   })
 })
+
+it("keeps an idle own-agent pick's card for a client whose reply waits for the send to settle", async () => {
+  const current = await switchingRig()
+  const first = await current.workingSend()
+  await current.settleAccepted(first, 'first')
+  const queued = await current.send('Still Claude', 'queue-if-active', {
+    targetSelection: { agent: 'claude' },
+    replyWaitsForSettlement: true
+  }).result
+  if (!queued.ok || !('queued' in queued.value)) {
+    throw new Error('expected the message to queue')
+  }
+  const journal = current.host.collaboratorsForTests().sessions.get(SESSION)!.journal
+  expect(await journal.queuedMessages.get(queued.value.queued.messageId)).toMatchObject({
+    targetSelection: { agent: 'claude' }
+  })
+})
