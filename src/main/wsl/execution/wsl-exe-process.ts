@@ -1,7 +1,10 @@
 import { runProcess } from '@orca/process-host'
 import type { ProcessResult, ProcessSpec } from '@orca/process-host/process-spec'
 import { windowsSystem32Binary } from '@orca/process-host/windows-system-binary'
-import { resolveWslInteropSpawnCwd } from './wsl-interop-spawn-directory'
+import {
+  resolveWslInteropSpawnCwd,
+  resolveWslInteropSpawnCwdAsync
+} from './wsl-interop-spawn-directory'
 
 export const WSL_PROBE_TIMEOUT_MS = 5000
 
@@ -10,7 +13,18 @@ export async function runWslExe(
   env?: NodeJS.ProcessEnv,
   timeoutMs = WSL_PROBE_TIMEOUT_MS
 ): Promise<string> {
-  return wslExeStdout(await runProcess(wslExeProcessSpec(args, timeoutMs, env)))
+  return wslExeStdout(await runWslExeProcess(args, timeoutMs, env))
+}
+
+export async function runWslExeProcess(
+  args: readonly string[],
+  timeoutMs: number,
+  env?: NodeJS.ProcessEnv
+): Promise<ProcessResult> {
+  return runProcess({
+    ...wslExeProcessOptions(args, timeoutMs, env),
+    cwd: await resolveWslInteropSpawnCwdAsync()
+  })
 }
 
 export function wslExeProcessSpec(
@@ -18,13 +32,20 @@ export function wslExeProcessSpec(
   timeoutMs: number,
   env?: NodeJS.ProcessEnv
 ): ProcessSpec {
-  // Deleted inherited worktree cwd also produces ENOENT, which must not mean WSL is absent.
+  return { ...wslExeProcessOptions(args, timeoutMs, env), cwd: resolveWslInteropSpawnCwd() }
+}
+
+function wslExeProcessOptions(
+  args: readonly string[],
+  timeoutMs: number,
+  env?: NodeJS.ProcessEnv
+): ProcessSpec {
+  // The callers supply a stable cwd so a deleted worktree cannot look like a missing executable.
   return {
     program: windowsSystem32Binary('wsl.exe'),
     args,
     env,
-    timeoutMs,
-    cwd: resolveWslInteropSpawnCwd()
+    timeoutMs
   }
 }
 

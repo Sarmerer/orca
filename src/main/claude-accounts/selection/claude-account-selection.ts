@@ -167,10 +167,7 @@ export class ClaudeAccountSelection {
     )
   }
 
-  async remove(
-    accountId: string,
-    options: { deleteRetainedHistory: boolean }
-  ): Promise<ClaudeRateLimitAccountsState> {
+  async remove(accountId: string, options: { deleteRetainedHistory: boolean }) {
     const account = this.requireAccount(accountId)
     const settings = this.store.getSettings()
     const target = getClaudeSelectionTargetForAccount(account)

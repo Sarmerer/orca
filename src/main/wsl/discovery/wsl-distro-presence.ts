@@ -1,5 +1,5 @@
 import { runProcess } from '@orca/process-host'
-import { WSL_PROBE_TIMEOUT_MS, wslExeProcessSpec } from '../execution/wsl-exe-process'
+import { WSL_PROBE_TIMEOUT_MS, runWslExeProcess } from '../execution/wsl-exe-process'
 import { parseWslDistros } from './wsl-distro-list-output'
 import { lxssRegQuerySpec, parseWslDistroRegistrations } from './wsl-distro-registry-id'
 
@@ -13,7 +13,7 @@ function isListed(distros: readonly string[], distro: string): boolean {
 /** Read fresh, never from the catalog cache: a just-unregistered distro must read as gone. */
 async function readWslDistroPresence(distro: string): Promise<WslDistroPresence> {
   try {
-    const list = await runProcess(wslExeProcessSpec(['--list', '--quiet'], WSL_PROBE_TIMEOUT_MS))
+    const list = await runWslExeProcess(['--list', '--quiet'], WSL_PROBE_TIMEOUT_MS)
     const listed = list.code === 0 ? parseWslDistros(list.stdout) : []
     // An empty or failed list can be lost output (#35509) or no distros at all; the registry tells.
     if (listed.length > 0) {

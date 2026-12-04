@@ -1,22 +1,19 @@
-import { lstatSync, readdirSync, type Stats } from 'node:fs'
+import { lstatSync, readdirSync } from 'node:fs'
 import { lstat, readdir } from 'node:fs/promises'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { CLAUDE_PROFILE_MARKER_FILE as PROFILE_MARKER } from '../../../shared/agent-accounts/claude/claude-profile-routing'
-
-function lstatOrNull(path: string): Stats | null {
-  try {
-    return lstatSync(path)
-  } catch {
-    return null
-  }
-}
 
 /** Exclude linked history directories to avoid reading them twice. */
 export function isDirectory(path: string): boolean {
-  return lstatOrNull(path)?.isDirectory() ?? false
+  try {
+    return lstatSync(path).isDirectory()
+  } catch {
+    return false
+  }
 }
 
-function listHomes(dataRoot: string): string[] {
+/** Every folder holding account history, including what removed accounts kept. */
+export function listClaudeProfileHistoryHomes(dataRoot: string): string[] {
   const root = join(dataRoot, 'claude-profiles')
   let ids: string[]
   try {
@@ -27,19 +24,7 @@ function listHomes(dataRoot: string): string[] {
   return ids.map((id) => join(root, id, 'home')).filter(isDirectory)
 }
 
-/** Every account home Orca set up; a removed account's kept history is not one. */
-export function listClaudeProfileHomes(dataRoot: string): string[] {
-  return listHomes(dataRoot).filter(
-    (home) => lstatOrNull(join(dirname(home), PROFILE_MARKER)) !== null
-  )
-}
-
-/** Every folder holding account history, including what removed accounts kept. */
-export function listClaudeProfileHistoryHomes(dataRoot: string): string[] {
-  return listHomes(dataRoot)
-}
-
-/** Async `listClaudeProfileHomes`. */
+/** List configured homes unless the caller also reads retained history. */
 export async function listClaudeProfileHomesAsync(
   dataRoot: string,
   { includeRetainedHistory = false } = {}

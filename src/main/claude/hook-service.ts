@@ -1,9 +1,6 @@
 import { rmSync } from 'node:fs'
 import { getAppEnvironment } from '../../shared/app-lifecycle/app-environment'
-import {
-  listClaudeProfileHomes,
-  listClaudeProfileHomesAsync
-} from '../claude-accounts/profiles/claude-profile-homes'
+import { listClaudeProfileHomesAsync } from '../claude-accounts/profiles/claude-profile-homes'
 import type { AgentHookSource } from '../../shared/agent-hook-listener/transport/agent-hook-relay'
 import type { SFTPWrapper } from 'ssh2'
 import type {
@@ -294,7 +291,7 @@ export class ClaudeHookService {
     }
   }
 
-  remove(): AgentHookInstallStatus {
+  async remove(): Promise<AgentHookInstallStatus> {
     removeClaudeHookPlugin(this.options.agent)
     const configPath = getConfigPath(this.options.settings)
     const config = readHooksJson(configPath)
@@ -315,7 +312,7 @@ export class ClaudeHookService {
     if (this.options.agent === 'claude') {
       for (const configDir of [
         undefined,
-        ...listClaudeProfileHomes(getAppEnvironment().getPath('userData'))
+        ...(await listClaudeProfileHomesAsync(getAppEnvironment().getPath('userData')))
       ]) {
         removeClaudeAgentView(getConfigPath(this.options.settings, configDir))
       }
