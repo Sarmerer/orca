@@ -63,3 +63,11 @@ export function applyLiveSearchPick(
     deferEffort?.(picked.model, picked.effort)
   }
 }
+
+/** A write to the running agent's model or level picks that agent; Speed and the rest don't. */
+export function isLiveAgentPick(
+  row: Pick<SessionOptionDescriptor, 'id'>,
+  model: Pick<SessionOptionDescriptor, 'id'>
+): boolean {
+  return row.id === model.id || row.id === 'effort'
+}

@@ -361,34 +361,6 @@ it('keeps the picker open when the host refuses a pick', async () => {
   expect(document.querySelector('[data-agent-launch-picker]')).not.toBeNull()
 })
 
-it("keeps another agent's pick when only the running agent's speed changes", async () => {
-  const onSwitch = vi.fn()
-  const setOption = vi.fn(async () => ({ ok: true as const, snapshot: [] }))
-  const fast: SessionOptionDescriptor = {
-    id: 'fastMode',
-    label: 'Fast',
-    transport: 'agent-session',
-    settable: true,
-    valueSource: 'reported',
-    kind: { type: 'boolean', currentValue: false }
-  }
-  render(
-    <Harness
-      onCommitRows={noop}
-      onSwitch={onSwitch}
-      setOption={setOption}
-      entries={[]}
-      options={[fast]}
-      picked={{ agent: 'codex', model: 'GPT-6.2-Sol' }}
-    />
-  )
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: /Fast/ }))
-  })
-  expect(setOption).toHaveBeenCalledWith('fastMode', true)
-  expect(onSwitch).not.toHaveBeenCalled()
-})
-
 it("clears the search when a mouse pick shows another agent's pane", async () => {
   const commits: string[] = []
   render(<Harness onCommitRows={(rows) => commits.push(rows)} />)
@@ -627,4 +599,18 @@ it('keeps the session list once a CLI update noticed after opening shows it', ()
   })
   view.rerender(<Harness onCommitRows={noop} />)
   expect(screen.getByPlaceholderText<HTMLInputElement>('Search Claude models…').value).toBe('opus')
+})
+
+it("waits on a picked agent not listed yet rather than show the running agent's controls", () => {
+  const commits: string[] = []
+  render(
+    <Harness
+      onCommitRows={(rows) => commits.push(rows)}
+      entries={[ENTRIES[0]]}
+      picked={{ agent: 'codex' }}
+    />
+  )
+  expect(commits.every((rows) => rows === '')).toBe(true)
+  expect(screen.queryByPlaceholderText('Search Claude models…')).toBeNull()
+  expect(screen.getByRole('tab', { name: 'Claude' })).toBeTruthy()
 })

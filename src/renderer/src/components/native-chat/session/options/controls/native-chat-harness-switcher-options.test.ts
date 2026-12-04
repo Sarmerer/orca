@@ -4,7 +4,11 @@ import {
   commitHarnessRailPick,
   harnessRailPick
 } from './native-chat-harness-switcher-options'
-import { applyLiveSearchPick, mergeStagedSearchPick } from './native-chat-harness-search-pick'
+import {
+  applyLiveSearchPick,
+  isLiveAgentPick,
+  mergeStagedSearchPick
+} from './native-chat-harness-search-pick'
 import type { AgentPickerEntry } from '../../../../../../../shared/agent-launch/picker/agent-launch-picker'
 
 const entry = (agent: 'claude' | 'codex', chat: boolean): AgentPickerEntry => ({
@@ -165,4 +169,12 @@ it('drops a search pick of another model while a model write is pending, as the 
   applyLiveSearchPick({ model: 'opus', effort: 'high' }, model, [], set, true, defer)
   expect(set).not.toHaveBeenCalled()
   expect(defer).not.toHaveBeenCalled()
+})
+
+it("drops another agent's pick only for the running agent's model or level, not Speed", () => {
+  const model = { id: 'model' }
+  expect(isLiveAgentPick({ id: 'model' }, model)).toBe(true)
+  expect(isLiveAgentPick({ id: 'effort' }, model)).toBe(true)
+  expect(isLiveAgentPick({ id: 'fastMode' }, model)).toBe(false)
+  expect(isLiveAgentPick({ id: 'serviceTier' }, model)).toBe(false)
 })

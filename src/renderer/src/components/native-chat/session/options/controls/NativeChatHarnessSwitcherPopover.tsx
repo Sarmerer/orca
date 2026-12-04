@@ -36,7 +36,11 @@ import {
   useHarnessSwitcherOpening
 } from './native-chat-harness-switcher-opening'
 import { useHarnessSwitcherEntries } from './use-harness-switcher-entries'
-import { applyLiveSearchPick, mergeStagedSearchPick } from './native-chat-harness-search-pick'
+import {
+  applyLiveSearchPick,
+  isLiveAgentPick,
+  mergeStagedSearchPick
+} from './native-chat-harness-search-pick'
 import {
   buildHarnessSwitcherChatEntries,
   matchingHarnessSearchAgents,
@@ -153,10 +157,10 @@ function HarnessSwitcherBody({
   const setLiveOption: typeof onSetOption = (row, value) => {
     // The latest pick wins over a level still waiting for its model.
     // A write the picker holds (one already pending) is no pick, so it leaves the waiting level.
-    if ((row.id === model.id || row.id === 'effort') && !pendingIds.has(row.id)) {
+    if (isLiveAgentPick(row, model) && !pendingIds.has(row.id)) {
       onDeferLiveEffort?.(null)
     }
-    if (harnessSwitch.pendingSwitch && (row.id === model.id || row.id === 'effort')) {
+    if (harnessSwitch.pendingSwitch && isLiveAgentPick(row, model)) {
       onNotePick()
       void harnessSwitch.switchTo(harnessSwitch.activeAgent)
     }
@@ -230,7 +234,8 @@ function HarnessSwitcherBody({
   const bodyHeight = hasRail ? SWITCHER_BODY_HEIGHT : undefined
   const frame = (pane: ReactNode): ReactNode => (hasRail ? railPane.frame(pane) : pane)
   // Only another agent's pane waits on its models; the rail stays, so the running agent is a click away.
-  const paneLoading = opening !== 'ready'
+  // A picked agent not listed yet waits too, rather than show the running agent's controls under it.
+  const paneLoading = opening !== 'ready' || (!paneEntry && !showingLiveActive)
   if (paneLoading && !hasRail) {
     return <AgentPickerLoadingFrame height={SWITCHER_BODY_HEIGHT} hidden={opening === 'hidden'} />
   }
@@ -255,7 +260,17 @@ function HarnessSwitcherBody({
           paneRef={railPane.paneRef}
         />
       ) : null}
-      {!paneEntry || liveFromSession ? (
+      {paneLoading ? (
+        frame(
+          <div
+            role="status"
+            aria-busy
+            className="flex h-9 items-center px-2.5 text-xs text-muted-foreground"
+          >
+            {t('agentPicker.catalogLoading', 'Loading models…')}
+          </div>
+        )
+      ) : !paneEntry || liveFromSession ? (
         <>
           {frame(
             model.kind.type === 'select' && !model.action ? (
@@ -318,12 +333,6 @@ function HarnessSwitcherBody({
             />
           ) : null}
         </>
-      ) : paneLoading ? (
-        frame(
-          <div role="status" className="flex h-9 items-center px-2.5 text-xs text-muted-foreground">
-            {t('agentPicker.catalogLoading', 'Loading models…')}
-          </div>
-        )
       ) : (
         <NativeChatHarnessAgentModelPane
           key={paneEntry.agent}
