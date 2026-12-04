@@ -111,6 +111,19 @@ it('uses journal_submission_tags PRIMARY KEY and keeps submission-with-tag O(log
     })
     expect(hitScope.work.rows).toBe(1)
 
+    const tagCount = (where = '', ...params: (string | number | null)[]) =>
+      Number(
+        database
+          .prepare(`SELECT count(*) AS n FROM journal_submission_tags ${where}`)
+          .get(...params)?.n ?? -1
+      )
+    const lookupTag = (tag: string) =>
+      readJournalSqlInput(new JournalSqlScope(database, SESSION, EPOCH), {
+        kind: 'submission-with-tag',
+        fingerprint: FINGERPRINT,
+        tag
+      })
+
     // Rejecting or retiring the submission excludes it via the journal_submission_head join with zero triggers.
     const hitMessageId = hit.kind === 'submission-with-tag' ? hit.messageId : null
     expect(hitMessageId).toEqual(expect.any(String))
@@ -119,26 +132,20 @@ it('uses journal_submission_tags PRIMARY KEY and keeps submission-with-tag O(log
         "UPDATE journal_submission_attempts SET dispatch_state='rejected' WHERE session_id=? AND epoch=? AND message_id=?"
       )
       .run(SESSION, EPOCH, hitMessageId)
-    const afterReject = readJournalSqlInput(new JournalSqlScope(database, SESSION, EPOCH), {
-      kind: 'submission-with-tag',
-      fingerprint: FINGERPRINT,
-      tag: targetTag
-    })
-    expect(afterReject).toEqual({ kind: 'submission-with-tag', messageId: null })
+    expect(lookupTag(targetTag)).toEqual({ kind: 'submission-with-tag', messageId: null })
     // Replacing the rejected tag keeps at most 1 row per (session_id, epoch, fingerprint, tag).
     database
       .prepare(
-        `INSERT OR REPLACE INTO journal_submission_tags(session_id, epoch, fingerprint, tag, message_id)
-         VALUES (?, ?, ?, ?, ?)`
+        'INSERT OR REPLACE INTO journal_submission_tags(session_id, epoch, fingerprint, tag, message_id) VALUES (?, ?, ?, ?, ?)'
       )
       .run(SESSION, EPOCH, FINGERPRINT, targetTag, '1700000099999-replacement000000000000000000000')
     expect(
-      Number(
-        database
-          .prepare(
-            'SELECT count(*) AS n FROM journal_submission_tags WHERE session_id=? AND epoch=? AND fingerprint=? AND tag=?'
-          )
-          .get(SESSION, EPOCH, FINGERPRINT, targetTag)?.n ?? -1
+      tagCount(
+        'WHERE session_id=? AND epoch=? AND fingerprint=? AND tag=?',
+        SESSION,
+        EPOCH,
+        FINGERPRINT,
+        targetTag
       )
     ).toBe(1)
   }
@@ -218,10 +225,7 @@ it('installs zero triggers on journal_submission_attempts, avoids probes on unta
 
   // Ordinary client sends (admitted_personal=1) and untagged host coordinator mail (admitted_personal=0) insert 0 tag rows.
   const insertAttempt = database.prepare(
-    `INSERT INTO journal_submission_attempts(
-      session_id, epoch, message_id, attempt_sequence, attempt_index, current, item_id,
-      ordinal, submitted_at, fingerprint, dispatch_state, admitted_personal, payload_json
-    ) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, ?, 'pending', ?, ?)`
+    `INSERT INTO journal_submission_attempts(session_id, epoch, message_id, attempt_sequence, attempt_index, current, item_id, ordinal, submitted_at, fingerprint, dispatch_state, admitted_personal, payload_json) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, ?, 'pending', ?, ?)`
   )
   for (let i = 0; i < 50; i++) {
     const clientId = `${(1_700_000_000_000 + i).toString()}-${i.toString(16).padStart(32, '0')}`
@@ -251,17 +255,21 @@ it('installs zero triggers on journal_submission_attempts, avoids probes on unta
       '{"origin":"host"}'
     )
   }
+  const tagCount = (where = '', ...params: (string | number | null)[]) =>
+    Number(
+      database.prepare(`SELECT count(*) AS n FROM journal_submission_tags ${where}`).get(...params)
+        ?.n ?? -1
+    )
   const beforeSettle = Number(database.prepare('SELECT total_changes() AS n').get()?.n ?? 0)
   database
     .prepare(
       "UPDATE journal_submission_attempts SET dispatch_state='accepted' WHERE session_id=? AND epoch=?"
     )
     .run(SESSION, EPOCH)
-  const afterSettle = Number(database.prepare('SELECT total_changes() AS n').get()?.n ?? 0)
-  expect(afterSettle - beforeSettle).toBe(100)
-  expect(
-    Number(database.prepare('SELECT count(*) AS n FROM journal_submission_tags').get()?.n ?? -1)
-  ).toBe(0)
+  expect(Number(database.prepare('SELECT total_changes() AS n').get()?.n ?? 0) - beforeSettle).toBe(
+    100
+  )
+  expect(tagCount()).toBe(0)
 
   // Explicitly tagged continuation: accepted hits, retired/rejected misses, and epoch prune + chat delete clean the tag table directly.
   const contId = '1700000002000-abcdef0123456789fedcba9876543210'
@@ -277,11 +285,10 @@ it('installs zero triggers on journal_submission_attempts, avoids probes on unta
     0,
     '{"origin":"host"}'
   )
-  database
-    .prepare(
-      'INSERT INTO journal_submission_tags(session_id, epoch, fingerprint, tag, message_id) VALUES (?, ?, ?, ?, ?)'
-    )
-    .run(SESSION, EPOCH, FINGERPRINT, 'abcdef0123456789', contId)
+  const insertTag = database.prepare(
+    'INSERT INTO journal_submission_tags(session_id, epoch, fingerprint, tag, message_id) VALUES (?, ?, ?, ?, ?)'
+  )
+  insertTag.run(SESSION, EPOCH, FINGERPRINT, 'abcdef0123456789', contId)
   database
     .prepare(
       "UPDATE journal_submission_attempts SET dispatch_state='accepted' WHERE session_id=? AND epoch=? AND message_id=?"
@@ -298,8 +305,7 @@ it('installs zero triggers on journal_submission_attempts, avoids probes on unta
   // Epoch pruning deletes retired-epoch rows from journal_submission_tags directly.
   database
     .prepare(
-      `INSERT INTO journal_chat_state(session_id, workspace_id, epoch, last_sequence)
-       VALUES (?, 'ws-1', 'epoch-2', 1)`
+      "INSERT INTO journal_chat_state(session_id, workspace_id, epoch, last_sequence) VALUES (?, 'ws-1', 'epoch-2', 1)"
     )
     .run(SESSION)
   for (let pass = 0; pass < 10; pass++) {
@@ -312,24 +318,12 @@ it('installs zero triggers on journal_submission_attempts, avoids probes on unta
       break
     }
   }
-  expect(
-    Number(
-      database
-        .prepare('SELECT count(*) AS n FROM journal_submission_tags WHERE session_id=? AND epoch=?')
-        .get(SESSION, EPOCH)?.n ?? -1
-    )
-  ).toBe(0)
+  expect(tagCount('WHERE session_id=? AND epoch=?', SESSION, EPOCH)).toBe(0)
 
   // Chat deletion removes remaining tag rows across all epochs directly.
-  database
-    .prepare(
-      'INSERT INTO journal_submission_tags(session_id, epoch, fingerprint, tag, message_id) VALUES (?, ?, ?, ?, ?)'
-    )
-    .run(SESSION, 'epoch-2', FINGERPRINT, 'abcdef0123456789', contId)
+  insertTag.run(SESSION, 'epoch-2', FINGERPRINT, 'abcdef0123456789', contId)
   deleteJournalDomainChatRowsPage(database, SESSION)
-  expect(
-    Number(database.prepare('SELECT count(*) AS n FROM journal_submission_tags').get()?.n ?? -1)
-  ).toBe(0)
+  expect(tagCount()).toBe(0)
 })
 
 it('reads userStopInForce without scanning failed-turn journal_items on fresh and upgraded v2 schemas', () => {
@@ -358,35 +352,15 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     try {
       database
         .prepare(
-          `INSERT INTO journal_items(
-            session_id, epoch, item_id, ordinal, revision, sequence, sequence_index, owner_fence,
-            hidden, root, kind, turn_marker, turn_id, turn_item_id, queue_failed_outcome, queue_failed_at, payload_json
-          ) VALUES (?, ?, 'turn-failed', 0, 1, 1, 0, 1, 0, 1, 'turn', 1, 'turn-failed', 'turn-failed', 1, 1, ?)`
+          `INSERT INTO journal_items(session_id, epoch, item_id, ordinal, revision, sequence, sequence_index, owner_fence, hidden, root, kind, turn_marker, turn_id, turn_item_id, queue_failed_outcome, queue_failed_at, payload_json) VALUES (?, ?, 'turn-failed', 0, 1, 1, 0, 1, 0, 1, 'turn', 1, 'turn-failed', 'turn-failed', 1, 1, ?)`
         )
         .run(
           SESSION,
           EPOCH,
-          JSON.stringify({
-            itemId: 'turn-failed',
-            kind: 'turn',
-            revision: 1,
-            sequence: 1,
-            sequenceIndex: 0,
-            body: {
-              kind: 'turn',
-              turnId: 'turn-failed',
-              state: 'completed',
-              outcome: 'failure',
-              startedAt: 1,
-              completedAt: 2
-            }
-          })
+          '{"itemId":"turn-failed","kind":"turn","revision":1,"sequence":1,"sequenceIndex":0,"body":{"kind":"turn","turnId":"turn-failed","state":"completed","outcome":"failure","startedAt":1,"completedAt":2}}'
         )
       const insertRow = database.prepare(
-        `INSERT INTO journal_items(
-          session_id, epoch, item_id, ordinal, revision, sequence, sequence_index, owner_fence,
-          hidden, root, kind, turn_item_id, payload_json
-        ) VALUES (?, ?, ?, ?, 1, ?, 0, 1, 0, 1, 'status', 'turn-failed', '{"body":{"tone":"info"}}')`
+        `INSERT INTO journal_items(session_id, epoch, item_id, ordinal, revision, sequence, sequence_index, owner_fence, hidden, root, kind, turn_item_id, payload_json) VALUES (?, ?, ?, ?, 1, ?, 0, 1, 0, 1, 'status', 'turn-failed', '{"body":{"tone":"info"}}')`
       )
       for (let i = 1; i <= 1_000; i++) {
         insertRow.run(SESSION, EPOCH, `row-${i}`, i, i + 1)
@@ -472,21 +446,14 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
 
     // sent-after uses covering index journal_submission_non_refused and skips rejected rows.
     const sentAfterPlan = realPrepare(
-      `EXPLAIN QUERY PLAN
-       SELECT 1 FROM journal_submission_attempts
-       INDEXED BY journal_submission_non_refused
-       WHERE session_id=? AND epoch=? AND current=1 AND accepted_sequence IS NOT NULL
-         AND dispatch_state<>'rejected' AND accepted_sequence>? LIMIT 1`
+      `EXPLAIN QUERY PLAN SELECT 1 FROM journal_submission_attempts INDEXED BY journal_submission_non_refused WHERE session_id=? AND epoch=? AND current=1 AND accepted_sequence IS NOT NULL AND dispatch_state<>'rejected' AND accepted_sequence>? LIMIT 1`
     )
       .all(SESSION, EPOCH, 0)
       .map((row) => String(row.detail ?? ''))
       .join('\n')
     expect(sentAfterPlan).toContain('USING INDEX journal_submission_non_refused')
     const insertRejected = realPrepare(
-      `INSERT INTO journal_submission_attempts(
-        session_id, epoch, message_id, attempt_sequence, attempt_index, current, item_id,
-        ordinal, submitted_at, accepted_sequence, fingerprint, dispatch_state, admitted_personal, payload_json
-      ) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, 'rejected', 0, '{}')`
+      `INSERT INTO journal_submission_attempts(session_id, epoch, message_id, attempt_sequence, attempt_index, current, item_id, ordinal, submitted_at, accepted_sequence, fingerprint, dispatch_state, admitted_personal, payload_json) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, 'rejected', 0, '{}')`
     )
     for (let i = 1; i <= 200; i++) {
       insertRejected.run(SESSION, EPOCH, `rej-${i}`, i, `orca:rej-${i}`, i, i, i + 10, FINGERPRINT)
@@ -500,10 +467,7 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
 
     // Send-admission eligibility skips recovered unknown sends when handover is unread.
     const insertRecoveredUnknown = realPrepare(
-      `INSERT INTO journal_submission_attempts(
-        session_id, epoch, message_id, attempt_sequence, attempt_index, current, item_id,
-        ordinal, submitted_at, fingerprint, dispatch_state, recovered, admitted_personal, payload_json
-      ) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, ?, 'unknown', 1, 0, 'NOT_VALID_JSON')`
+      `INSERT INTO journal_submission_attempts(session_id, epoch, message_id, attempt_sequence, attempt_index, current, item_id, ordinal, submitted_at, fingerprint, dispatch_state, recovered, admitted_personal, payload_json) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, ?, 'unknown', 1, 0, 'NOT_VALID_JSON')`
     )
     for (let i = 1; i <= 200; i++) {
       insertRecoveredUnknown.run(
@@ -532,11 +496,7 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     expect(elig.pending).toBeUndefined()
     // Pending-only unsettled query pins journal_submission_sending so recovered unknowns never enter the index scan.
     const pendingPlan = realPrepare(
-      `EXPLAIN QUERY PLAN
-       SELECT message_id,ordinal,payload_json FROM journal_submission_attempts
-       INDEXED BY journal_submission_sending
-       WHERE session_id=? AND epoch=? AND current=1 AND dispatch_state='pending'
-         AND (ordinal,message_id)>(?,?) ORDER BY ordinal,message_id LIMIT ?`
+      `EXPLAIN QUERY PLAN SELECT message_id,ordinal,payload_json FROM journal_submission_attempts INDEXED BY journal_submission_sending WHERE session_id=? AND epoch=? AND current=1 AND dispatch_state='pending' AND (ordinal,message_id)>(?,?) ORDER BY ordinal,message_id LIMIT ?`
     )
       .all(SESSION, EPOCH, -1, '', 128)
       .map((row) => String(row.detail ?? ''))
@@ -606,12 +566,32 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       }
     }
 
-    // With noWaitingCards: true (maintained by JournalSqlStore), send admission touches 0 journal_queue_cards range scans even over 130 returned cards.
+    const explain = (sql: string, ...params: (string | number | null)[]) =>
+      realPrepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(...params)
+        .map((r) => String(r.detail ?? ''))
+        .join(' | ')
+    const refused = (reason: string) => ({ kind: 'refused', refusal: { details: { reason } } })
+    const delItem = (id: string) =>
+      realPrepare('DELETE FROM journal_items WHERE session_id=? AND epoch=? AND item_id=?').run(
+        SESSION,
+        EPOCH,
+        id
+      )
+    const clearLeases = () =>
+      realPrepare('DELETE FROM journal_edit_leases WHERE session_id=? AND epoch=?').run(
+        SESSION,
+        EPOCH
+      )
+    const insertLease = realPrepare(
+      `INSERT INTO journal_edit_leases(session_id, epoch, owner_id, caller_key, edit_id, message_id, card_revision, expires_at) VALUES (?, ?, 'owner-1', 'caller-1', ?, ?, 1, ?)`
+    )
+
+    // With noWaitingCards: true, send admission touches 0 journal_queue_cards range scans over 130 returned cards.
     preparedSql.length = 0
     expect(admitTagged('1700000003000-0123456789abcdef0123456789abcdef').value).toMatchObject({
       kind: 'admitted'
     })
-    // Only the O(1) message_id=? PK lookup and O(1) edit-lease deadline check run; zero queue range or COUNT(*) scans over the 130 returned cards.
     expect(
       preparedSql.filter(
         (sql) =>
@@ -620,46 +600,25 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
           !sql.includes('journal_edit_leases')
       )
     ).toEqual([])
-    const editHoldPlan = realPrepare(
-      `EXPLAIN QUERY PLAN SELECT 1 FROM journal_edit_leases AS lease
-       JOIN journal_queue_cards AS card ON card.session_id=lease.session_id AND card.epoch=lease.epoch
-         AND card.message_id=lease.message_id AND card.revision=lease.card_revision
-         AND card.state IN ('waiting','returned')
-       WHERE lease.session_id=? AND lease.epoch=? AND lease.expires_at>? LIMIT 1`
-    )
-      .all(SESSION, EPOCH, 1_700_000_000_000)
-      .map((r) => String(r.detail))
-      .join(' | ')
-    expect(editHoldPlan).toContain('journal_edit_leases_deadline')
+    expect(
+      explain(
+        `SELECT 1 FROM journal_edit_leases AS lease JOIN journal_queue_cards AS card ON card.session_id=lease.session_id AND card.epoch=lease.epoch AND card.message_id=lease.message_id AND card.revision=lease.card_revision AND card.state IN ('waiting','returned') WHERE lease.session_id=? AND lease.epoch=? AND lease.expires_at>? LIMIT 1`,
+        SESSION,
+        EPOCH,
+        1_700_000_000_000
+      )
+    ).toContain('journal_edit_leases_deadline')
 
-    // When a pending prompt exists alongside 100 unrecovered unknown rows, tagged admission supersedes without scanning journal_submission_recovery.
+    // Pending prompt + 100 unrecovered unknowns supersedes without scanning journal_submission_recovery.
     realPrepare(
-      `INSERT INTO journal_items(
-        session_id, epoch, item_id, ordinal, revision, sequence, sequence_index, owner_fence,
-        hidden, root, kind, lifecycle_state, payload_json
-      ) VALUES (?, ?, 'prompt-1', 1001, 1, 1001, 0, 1, 0, 1, 'question', 'pending', ?)`
+      `INSERT INTO journal_items(session_id, epoch, item_id, ordinal, revision, sequence, sequence_index, owner_fence, hidden, root, kind, lifecycle_state, payload_json) VALUES (?, ?, 'prompt-1', 1001, 1, 1001, 0, 1, 0, 1, 'question', 'pending', ?)`
     ).run(
       SESSION,
       EPOCH,
-      JSON.stringify({
-        itemId: 'prompt-1',
-        kind: 'question',
-        revision: 1,
-        sequence: 1001,
-        sequenceIndex: 0,
-        body: {
-          kind: 'question',
-          requestId: 'prompt-1',
-          resolution: { state: 'pending' },
-          questions: []
-        }
-      })
+      '{"itemId":"prompt-1","kind":"question","revision":1,"sequence":1001,"sequenceIndex":0,"body":{"kind":"question","requestId":"prompt-1","resolution":{"state":"pending"},"questions":[]}}'
     )
     const insertUnrecovered = realPrepare(
-      `INSERT INTO journal_submission_attempts(
-        session_id, epoch, message_id, attempt_sequence, attempt_index, current, item_id,
-        ordinal, submitted_at, fingerprint, dispatch_state, admitted_personal, recovered, payload_json
-      ) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, 'fp', 'unknown', 0, 0, 'NOT_VALID_JSON')`
+      `INSERT INTO journal_submission_attempts(session_id, epoch, message_id, attempt_sequence, attempt_index, current, item_id, ordinal, submitted_at, fingerprint, dispatch_state, admitted_personal, recovered, payload_json) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, 'fp', 'unknown', 0, 0, 'NOT_VALID_JSON')`
     )
     for (let i = 1; i <= 100; i++) {
       insertUnrecovered.run(
@@ -673,20 +632,13 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       )
     }
     preparedSql.length = 0
-    const refused = (reason: string) => ({ kind: 'refused', refusal: { details: { reason } } })
-    const delItem = (id: string) =>
-      realPrepare('DELETE FROM journal_items WHERE session_id=? AND epoch=? AND item_id=?').run(
-        SESSION,
-        EPOCH,
-        id
-      )
     expect(admitTagged('1700000003001-0123456789abcdef0123456789abcdef').value).toMatchObject(
       refused('continuationSuperseded')
     )
     expect(preparedSql.filter((sql) => sql.includes('journal_submission_recovery'))).toEqual([])
     delItem('prompt-1')
 
-    // With NO pending prompts, a newer completed turn still supersedes BEFORE touching journal_submission_recovery.
+    // Newer completed turn supersedes BEFORE touching journal_submission_recovery.
     realPrepare(
       `INSERT INTO journal_items(session_id, epoch, item_id, ordinal, revision, sequence, sequence_index, owner_fence, hidden, root, kind, turn_marker, turn_id, turn_item_id, payload_json) VALUES (?, ?, 'turn-newer', 1002, 1, 1002, 0, 1, 0, 1, 'turn', 1, 'turn-newer', 'turn-newer', ?)`
     ).run(
@@ -699,7 +651,6 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       refused('continuationSuperseded')
     )
     expect(preparedSql.filter((sql) => sql.includes('journal_submission_recovery'))).toEqual([])
-    // With 100 legacy-fence unrecovered unknown rows + same-fence settled rows, live tagged admission reverse-seeks journal_submission_recovery and stops on row 1 (0 legacy decodes, no temp B-tree).
     delItem('turn-newer')
     preparedSql.length = 0
     expect(admitTagged('1700000003005-0123456789abcdef0123456789abcdef').value).toMatchObject({
@@ -707,27 +658,17 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     })
     const recoveryQueries = preparedSql.filter((sql) => sql.includes('journal_submission_recovery'))
     expect(recoveryQueries).toHaveLength(1)
-    const recoveryPlan = realPrepare(`EXPLAIN QUERY PLAN ${recoveryQueries[0]!}`)
-      .all(SESSION, EPOCH)
-      .map((r) => String(r.detail))
-      .join(' | ')
+    const recoveryPlan = explain(recoveryQueries[0]!, SESSION, EPOCH)
     expect(recoveryPlan).toContain('USING INDEX journal_submission_recovery')
     expect(recoveryPlan).not.toContain('TEMP B-TREE')
-    // Out-of-order fence upgrade: an earlier-ordinal live-fence pending or unknown row behind a higher-ordinal older-fence unknown still supersedes.
+
+    // Out-of-order fence upgrade: earlier-ordinal live-fence pending/unknown behind higher-ordinal legacy unknown supersedes.
     const insertFenceRow = realPrepare(
       `INSERT INTO journal_submission_attempts(session_id, epoch, message_id, attempt_sequence, attempt_index, current, item_id, ordinal, submitted_at, fingerprint, dispatch_state, dispatch_fence, admitted_personal, recovered, payload_json) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, 'fp', ?, ?, 0, 0, ?)`
     )
-    const insertLease = realPrepare(
-      `INSERT INTO journal_edit_leases(session_id, epoch, owner_id, caller_key, edit_id, message_id, card_revision, expires_at) VALUES (?, ?, 'owner-1', 'caller-1', ?, ?, 1, ?)`
-    )
-    const clearLeases = () =>
-      realPrepare('DELETE FROM journal_edit_leases WHERE session_id=? AND epoch=?').run(
-        SESSION,
-        EPOCH
-      )
     for (const state of ['pending', 'unknown'] as const) {
       const id = `ho-${state}`
-      const body = {
+      const payload = JSON.stringify({
         clientMessageId: id,
         itemId: `orca:${id}`,
         payloadFingerprint: 'fp',
@@ -736,7 +677,7 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
         submittedAt: 1_700_000_000_001,
         dispatchState: state,
         handedOverAt: 1_700_000_000_001
-      }
+      })
       insertFenceRow.run(
         SESSION,
         EPOCH,
@@ -747,7 +688,7 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
         1_700_000_000_001,
         state,
         2,
-        JSON.stringify(body)
+        payload
       )
       expect(
         admitTagged('1700000003006-0123456789abcdef0123456789abcdef', true, 2).value
@@ -758,14 +699,14 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       "DELETE FROM journal_submission_attempts WHERE session_id=? AND epoch=? AND message_id LIKE 'unrec-%'"
     ).run(SESSION, EPOCH)
 
-    // A live edit lease on a returned card (even with noWaitingCards: true) refuses tagged continuation with claimConflicted.
+    // Live edit lease on returned card (even with noWaitingCards: true) refuses with claimConflicted.
     insertLease.run(SESSION, EPOCH, 'edit-ret', 'ret-1', 1_800_000_000_000)
     expect(admitTagged('1700000003002-0123456789abcdef0123456789abcdef').value).toMatchObject(
       refused('claimConflicted')
     )
     clearLeases()
 
-    // With 1,000 returned cards before AND 1,000 between a held waiting card and 64 more waiting cards (65 total), cached waitingIds resolves by PK (0 range scans, 0 COUNT(*)).
+    // 64 held waiting cards + 1 eligible card behind 2,000 returned cards takes 2 batched statements (1 + 64) with zero payload_json projection.
     for (let i = 131; i <= 2001; i++) {
       if (i !== 1001) {
         insertCard.run(SESSION, EPOCH, i === 1002 ? 'ret-after' : `ret-${i}`, i, 'NOT_VALID_JSON')
@@ -785,10 +726,17 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     const rev = readJournalDomainQueueRevision(database, SESSION)
     expect(finishCount(database, SESSION, rev, 'open', [])).toBe(65)
     preparedSql.length = 0
-    const tail = [{ messageId: 'wait-tail', position: 1001, state: 'waiting' }]
-    expect(finishCount(database, SESSION, rev, 'queue-update', tail, undefined, rev.revision)).toBe(
-      65
-    )
+    expect(
+      finishCount(
+        database,
+        SESSION,
+        rev,
+        'queue-update',
+        [{ messageId: 'wait-tail', position: 1001, state: 'waiting' }],
+        undefined,
+        rev.revision
+      )
+    ).toBe(65)
     expect(preparedSql.filter((sql) => sql.includes('SELECT message_id'))).toEqual([])
     if (upgradedV2) {
       expect(preparedSql).toEqual([])
@@ -804,23 +752,19 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       admitTagged('1700000003004-0123456789abcdef0123456789abcdef', false).value
     ).toMatchObject(refused('claimConflicted'))
     expect(preparedSql.filter((sql) => sql.includes('COUNT(*)'))).toEqual([])
-    // 64 held waiting cards + 1 eligible card behind 2,000 returned cards takes 2 batched SQL statements (not 65).
     const waitingQueries = preparedSql.filter((sql) => sql.includes("AND card.state='waiting'"))
     expect(waitingQueries).toHaveLength(2)
+    expect(waitingQueries.every((sql) => !sql.includes('AS payload_json'))).toBe(true)
     if (upgradedV2) {
-      expect(waitingQueries[1]).toContain('AND card.message_id IN (?)')
-      const pkPlan = realPrepare(`EXPLAIN QUERY PLAN ${waitingQueries[1]!}`)
-        .all(1_700_000_000_000, SESSION, EPOCH, 'wait-tail-65')
-        .map((r) => String(r.detail))
-        .join(' | ')
+      expect(waitingQueries[0]).toContain('AND card.message_id IN (?)')
+      const pkPlan = explain(waitingQueries[0]!, 1_700_000_000_000, SESSION, EPOCH, 'wait-tail')
       expect(pkPlan).toContain('sqlite_autoindex_journal_queue_cards_1')
       expect(pkPlan).not.toContain('TEMP B-TREE')
     } else {
-      const idxPlan = realPrepare(`EXPLAIN QUERY PLAN ${waitingQueries[0]!}`)
-        .all(1_700_000_000_000, SESSION, EPOCH)
-        .map((r) => String(r.detail))
-        .join(' | ')
-      expect(idxPlan).toContain('USING INDEX journal_queue_waiting')
+      expect(waitingQueries[0]).toContain('LIMIT 1')
+      expect(explain(waitingQueries[0]!, 1_700_000_000_000, SESSION, EPOCH)).toContain(
+        'USING INDEX journal_queue_waiting'
+      )
     }
     clearLeases()
     preparedSql.length = 0
@@ -833,6 +777,76 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
         finishCount(database, SESSION, rev, 'queue-hold', [], undefined, rev.revision + 99)
       ).toBe(65)
     }
+
+    // Early-exit byte contract + UTF-8 BINARY tie-breaker: 64 KiB cards behind an eligible first card project <4 KiB in 1 stmt, and U+E000 sorts before U+10000 at equal position.
+    realPrepare('DELETE FROM journal_queue_cards WHERE session_id=? AND epoch=?').run(
+      SESSION,
+      EPOCH
+    )
+    const bigPayload = JSON.stringify({
+      ...JSON.parse(cardPayload),
+      body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'x'.repeat(65_536) }] }
+    })
+    const [uHigh, uBmp] = ['\u{10000}', '\uE000']
+    insertTailWait.run(SESSION, EPOCH, uHigh, 1, bigPayload)
+    insertTailWait.run(SESSION, EPOCH, uBmp, 1, bigPayload)
+    for (let i = 2; i <= 64; i++) {
+      insertCard.run(SESSION, EPOCH, `ret-early-${i}`, i, 'NOT_VALID_JSON')
+      insertTailWait.run(SESSION, EPOCH, `wait-big-${i}`, 64 + i, bigPayload)
+    }
+    expect(finishCount(database, SESSION, rev, 'open', [])).toBe(65)
+    if (upgradedV2) {
+      const withdraw = [
+        { messageId: uHigh, position: 1, state: 'withdrawn' },
+        { messageId: uBmp, position: 1, state: 'withdrawn' }
+      ]
+      const reinsert = [
+        { messageId: uHigh, position: 1, state: 'waiting' },
+        { messageId: uBmp, position: 1, state: 'waiting' }
+      ]
+      expect(
+        finishCount(database, SESSION, rev, 'queue-withdraw', withdraw, undefined, rev.revision)
+      ).toBe(63)
+      expect(
+        finishCount(database, SESSION, rev, 'queue-insert', reinsert, undefined, rev.revision)
+      ).toBe(65)
+      expect(readUpgradedWaitingCardIds(database, SESSION, EPOCH)?.slice(0, 2)).toEqual([
+        uBmp,
+        uHigh
+      ])
+    }
+    preparedSql.length = 0
+    const earlyIds = readUpgradedWaitingCardIds(database, SESSION, EPOCH)
+    const baseSel = { reopenFloor: null, now: 1_700_000_000_000, steer: false }
+    expect(
+      nextJournalDomainQueueCard(database, target, {
+        ...baseSel,
+        automatic: false,
+        waitingOnly: true,
+        ...(earlyIds ? { waitingCardIds: earlyIds } : {})
+      })
+    ).toEqual({ kind: 'selected', card: { position: 1, messageId: uBmp } })
+    const earlyQueries = preparedSql.filter((sql) => sql.includes("AND card.state='waiting'"))
+    expect(earlyQueries).toHaveLength(1)
+    const earlyRow = realPrepare(earlyQueries[0]!).all(
+      1_700_000_000_000,
+      SESSION,
+      EPOCH,
+      ...(upgradedV2 ? [uBmp] : [])
+    )
+    expect(earlyRow).toHaveLength(1)
+    expect(Buffer.byteLength(JSON.stringify(earlyRow), 'utf8')).toBeLessThan(4096)
+    // Multi-row batch sort also preserves SQLite UTF-8 BINARY order when page 1 expands to 64 rows.
+    insertTailWait.run(SESSION, EPOCH, 'wait-held-0', 0, heldPayload)
+    expect(
+      nextJournalDomainQueueCard(database, target, {
+        ...baseSel,
+        automatic: false,
+        waitingOnly: true,
+        ...(upgradedV2 ? { waitingCardIds: ['wait-held-0', uHigh, uBmp] } : {})
+      })
+    ).toEqual({ kind: 'selected', card: { position: 1, messageId: uBmp } })
+
     // Lazy card decoding: with 64 waiting cards and an edit lease on card 1, automatic selection decodes 0 card bodies.
     realPrepare('DELETE FROM journal_queue_cards WHERE session_id=? AND epoch=?').run(
       SESSION,
@@ -842,7 +856,6 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       insertTailWait.run(SESSION, EPOCH, `wait-${i}`, i, i === 1 ? cardPayload : 'NOT_VALID_JSON')
     }
     insertLease.run(SESSION, EPOCH, 'edit-1', 'wait-1', 1_800_000_000_000)
-    const baseSel = { reopenFloor: null, now: 1_700_000_000_000, steer: false }
     expect(nextJournalDomainQueueCard(database, target, { ...baseSel, automatic: true })).toEqual({
       kind: 'selected',
       card: null

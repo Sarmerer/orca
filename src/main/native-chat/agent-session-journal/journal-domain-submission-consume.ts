@@ -12,9 +12,12 @@ import type {
 } from './journal-domain-submission-records'
 import {
   journalDomainQueueRow,
+  journalDomainQueueSelectSql,
+  readJournalDomainQueueCandidate,
   readJournalDomainQueueRow,
   type JournalDomainQueueRow
 } from './journal-domain-queue-rows'
+import { compareSqliteBinaryText } from './journal-domain-queue-revision'
 import { agentSessionSendBodyFingerprint } from '../../../shared/agent-session/requests/structured-agent-session-send-mutation'
 import { readJournalDomainQueueFailure } from './journal-domain-queue-failures'
 import { readJournalDomainQueuePauseContext } from './journal-domain-queue-pauses'
@@ -61,41 +64,52 @@ export type JournalDomainQueuePick =
     }
   | { kind: 'needs-custody'; source: AgentMessageSource }
 
+export type JournalDomainQueueSummaryPick =
+  | {
+      kind: 'selected'
+      card: { position: number; messageId: string } | null
+      owed?: QueuedMessageOwed
+      editHeld?: boolean
+    }
+  | { kind: 'needs-custody'; source: AgentMessageSource }
+
 /** Current ordered cards and exact edit holds are selected on one snapshot, a bounded page at a time. */
+export function nextJournalDomainQueueCard(
+  db: Database.Database,
+  target: JournalDomainSubmissionTarget,
+  selection: JournalDomainQueueSelection & { waitingOnly: true },
+  pauseHead?: SqliteRow
+): JournalDomainQueueSummaryPick
 export function nextJournalDomainQueueCard(
   db: Database.Database,
   target: JournalDomainSubmissionTarget,
   selection: JournalDomainQueueSelection,
   pauseHead?: SqliteRow
-): JournalDomainQueuePick {
+): JournalDomainQueuePick
+export function nextJournalDomainQueueCard(
+  db: Database.Database,
+  target: JournalDomainSubmissionTarget,
+  selection: JournalDomainQueueSelection,
+  pauseHead?: SqliteRow
+): JournalDomainQueuePick | JournalDomainQueueSummaryPick {
   const { steer, automatic } = selection
   const pageLimit = 64
-  const selectCardSql = `SELECT card.message_id,card.revision,card.state,card.position,
-      CASE WHEN card.state='waiting' THEN card.payload_json END AS payload_json,
-      CASE WHEN card.state='waiting' THEN card.item_owner_json END AS item_owner_json,
-      EXISTS(SELECT 1 FROM journal_edit_leases AS lease
-        WHERE lease.session_id=card.session_id AND lease.epoch=card.epoch
-          AND lease.message_id=card.message_id AND lease.card_revision=card.revision
-          AND lease.expires_at>?) AS edit_held
-      ${
-        pauseHead
-          ? `,EXISTS(SELECT 1 FROM journal_queue_clear_members member
-        WHERE member.session_id=card.session_id AND member.epoch=card.epoch
-          AND member.message_id=card.message_id) AS clear_member`
-          : ''
-      }
-      FROM journal_queue_cards AS card`
+  const selectCardSql = journalDomainQueueSelectSql(
+    Boolean(selection.waitingOnly),
+    Boolean(pauseHead)
+  )
   let after: { position: number; messageId: string } | undefined
   let waitingIndex = 0
+  let page = 0
   let pastUnavailableMail = false
   let sawEditHeld = false
   let cachedFailure: { failedAt: number; turnItemId: string | null } | undefined
   let cachedUsageLimit: { turnItemId: string; value: boolean } | undefined
   for (;;) {
-    const batchIds =
-      selection.waitingCardIds !== undefined
-        ? selection.waitingCardIds.slice(waitingIndex, waitingIndex + pageLimit)
-        : undefined
+    // Probe 1 waiting card first so early-exit vetoes read 1 row; expand to 64 on held prefixes.
+    const batchLimit = selection.waitingOnly && page === 0 ? 1 : pageLimit
+    page += 1
+    const batchIds = selection.waitingCardIds?.slice(waitingIndex, waitingIndex + batchLimit)
     if (batchIds !== undefined) {
       if (batchIds.length === 0) {
         return { kind: 'selected', card: null }
@@ -108,27 +122,16 @@ export function nextJournalDomainQueueCard(
             .prepare(
               `${selectCardSql}
       WHERE card.session_id=? AND card.epoch=?
-        AND card.message_id IN (${batchIds.map(() => '?').join(',')})
-        AND card.state='waiting'`
+        AND card.message_id IN (${batchIds.map(() => '?').join(',')}) AND card.state='waiting'`
             )
             .all(selection.now, target.sessionId, target.epoch, ...batchIds)
-            .sort((a, b) => {
-              const diff = Number(a.position) - Number(b.position)
-              return diff !== 0
-                ? diff
-                : String(a.message_id) < String(b.message_id)
-                  ? -1
-                  : String(a.message_id) > String(b.message_id)
-                    ? 1
-                    : 0
-            })
         : db
             .prepare(
               `${selectCardSql}
       WHERE card.session_id=? AND card.epoch=?
         AND card.state IN ('waiting','returned')${selection.waitingOnly ? " AND card.state='waiting'" : ''}
         ${after ? 'AND (card.position,card.message_id)>(?,?)' : ''}
-      ORDER BY card.position,card.message_id LIMIT ${pageLimit}`
+      ORDER BY card.position,card.message_id LIMIT ${batchLimit}`
             )
             .all(
               selection.now,
@@ -136,6 +139,13 @@ export function nextJournalDomainQueueCard(
               target.epoch,
               ...(after ? [after.position, after.messageId] : [])
             )
+    if (batchIds !== undefined && rows.length > 1) {
+      rows.sort(
+        (a, b) =>
+          Number(a.position) - Number(b.position) ||
+          compareSqliteBinaryText(String(a.message_id), String(b.message_id))
+      )
+    }
     if (rows.length === 0) {
       if (batchIds !== undefined) {
         continue
@@ -172,7 +182,11 @@ export function nextJournalDomainQueueCard(
         after = { position: Number(row.position), messageId: String(row.message_id) }
         continue
       }
-      const { card } = readJournalDomainQueueRow(target.sessionId, row, { skipFingerprint: true })
+      const fullCard = selection.waitingOnly
+        ? null
+        : readJournalDomainQueueRow(target.sessionId, row, { skipFingerprint: true }).card
+      const candidate = fullCard === null ? readJournalDomainQueueCandidate(row) : null
+      const card = fullCard ?? candidate!
       after = { position: card.position, messageId: card.messageId }
       if (card.holdReason !== null) {
         continue
@@ -216,7 +230,8 @@ export function nextJournalDomainQueueCard(
         continue
       }
       const joins = card.deliveryMode === 'steer' || (mail && selection.mailJoinsTurn !== false)
-      if (steer && (card.body.command || !joins)) {
+      const hasCommand = fullCard !== null ? Boolean(fullCard.body.command) : candidate!.hasCommand
+      if (steer && (hasCommand || !joins)) {
         continue
       }
       if (selection.mailOnly && !mail) {
@@ -239,17 +254,25 @@ export function nextJournalDomainQueueCard(
           continue
         }
       }
+      if (fullCard !== null) {
+        return {
+          kind: 'selected',
+          card: {
+            ...fullCard,
+            fingerprint: agentSessionSendBodyFingerprint(target.sessionId, fullCard.body)
+          },
+          owed,
+          ...(sawEditHeld ? { editHeld: true } : {})
+        }
+      }
       return {
         kind: 'selected',
-        card: {
-          ...card,
-          fingerprint: agentSessionSendBodyFingerprint(target.sessionId, card.body)
-        },
+        card: { position: card.position, messageId: card.messageId },
         owed,
         ...(sawEditHeld ? { editHeld: true } : {})
       }
     }
-    if (batchIds === undefined && rows.length < pageLimit) {
+    if (batchIds === undefined && rows.length < batchLimit) {
       return { kind: 'selected', card: null }
     }
   }

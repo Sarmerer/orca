@@ -30,6 +30,19 @@ export function readJournalDomainQueueRevision(db: Database.Database, sessionId:
   }
 }
 
+/** Matches SQLite BINARY (UTF-8 byte) order; zero allocations on ASCII/BMP text. */
+export function compareSqliteBinaryText(a: string, b: string): number {
+  const len = Math.min(a.length, b.length)
+  for (let i = 0; i < len; i++) {
+    const ca = a.charCodeAt(i)
+    const cb = b.charCodeAt(i)
+    if (ca !== cb) {
+      return ca < 0xd800 && cb < 0xd800 ? ca - cb : Buffer.compare(Buffer.from(a), Buffer.from(b))
+    }
+  }
+  return a.length - b.length
+}
+
 const MAX_CACHED_SESSIONS = 256
 
 type WaitingCacheEntry = {
@@ -250,7 +263,8 @@ export function finishJournalDomainWaitingCardCount(
           ids.push(card.messageId)
           if (
             tailPos !== undefined &&
-            (tailPos > card.position || (tailPos === card.position && tailId! > card.messageId))
+            (tailPos > card.position ||
+              (tailPos === card.position && compareSqliteBinaryText(tailId!, card.messageId) > 0))
           ) {
             dirtyOrder = true
           }
@@ -281,7 +295,7 @@ export function finishJournalDomainWaitingCardCount(
     if (dirtyOrder && mutableIds) {
       mutableIds.sort((a, b) => {
         const diff = positionsById.get(a)! - positionsById.get(b)!
-        return diff !== 0 ? diff : a < b ? -1 : a > b ? 1 : 0
+        return diff !== 0 ? diff : compareSqliteBinaryText(a, b)
       })
     }
     storeUpgradedWaitingEntry(db, sessionId, {
