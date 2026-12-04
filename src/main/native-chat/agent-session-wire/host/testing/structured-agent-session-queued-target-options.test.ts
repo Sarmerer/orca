@@ -1,4 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { AGENT_JOURNAL_THREAD_SCOPE } from '../../../../../shared/agent-session/journal/agent-session-journal-types'
+import { APPROVAL } from './structured-agent-session-leftover-settlement.test-fixture'
+import { agentSessionRefusalNotice } from '../../../../../shared/agent-session/failures/agent-session-refusal-notice'
 import {
   createQueuedMessageTestRig,
   type QueuedMessageTestRig
@@ -166,13 +169,14 @@ it("sends a card picked for another agent now with its composed options, since S
 it('refuses a pick that would drop the approvals the chat asks for, in words the composer shows', async () => {
   const current = await rigOn('ask')
   const sent = current.send('On Pi', undefined, { targetSelection: { agent: 'pi' } })
-  expect(await sent.result).toMatchObject({
+  const result = await sent.result
+  expect(result).toMatchObject({
     ok: false,
-    refusal: {
-      message:
-        "Pi can't ask before it acts, so this chat stays on Claude while it asks for approval."
-    }
+    refusal: { details: { reason: 'pickDropsApprovals' } }
   })
+  expect(!result.ok && agentSessionRefusalNotice(result.refusal, 'send')).toBe(
+    "That agent can't ask before it acts, and this chat asks for approval, so the chat stays on its agent. Your message was not sent."
+  )
   expect(current.store.getRecord(SESSION)?.provider).toBe('claude')
   expect(current.dispatch.mock.calls).toHaveLength(0)
 })
@@ -200,6 +204,34 @@ it("queues a message naming the chat's own agent with its pick while a turn runs
   const current = await switchingRig()
   await current.workingSend()
   const queued = await current.send('After this turn', 'queue-if-active', {
+    targetSelection: { agent: 'claude' }
+  }).result
+  if (!queued.ok || !('queued' in queued.value)) {
+    throw new Error('expected the message to queue')
+  }
+  const journal = current.host.collaboratorsForTests().sessions.get(SESSION)!.journal
+  expect(await journal.queuedMessages.get(queued.value.queued.messageId)).toMatchObject({
+    targetSelection: { agent: 'claude' }
+  })
+})
+
+it("queues a message naming the chat's own agent with its pick while a question waits", async () => {
+  const current = await switchingRig()
+  const first = await current.workingSend()
+  await current.settleAccepted(first, 'first')
+  current.providerEvents().appendItem(
+    APPROVAL,
+    {
+      kind: 'approval',
+      title: 'Run command?',
+      detail: null,
+      options: [{ id: 'yes', label: 'Allow' }],
+      resolution: { state: 'pending', selectedOptionId: null, resolvedBy: null, resolvedAt: null }
+    },
+    { turnScope: AGENT_JOURNAL_THREAD_SCOPE }
+  )
+  await current.host.flushStreamedEvents(SESSION)
+  const queued = await current.send('After the question', 'queue-if-active', {
     targetSelection: { agent: 'claude' }
   }).result
   if (!queued.ok || !('queued' in queued.value)) {

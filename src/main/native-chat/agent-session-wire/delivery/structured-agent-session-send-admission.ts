@@ -1,3 +1,4 @@
+import { pendingPromptsAllUnanswerableHere } from '../../../../shared/agent-session/requests/prompts/agent-session-approval-subject'
 import type { AgentJournalMessageItem } from '../../../../shared/agent-session/journal/agent-session-journal-types'
 import type { AgentSessionSendResult } from '../../../../shared/agent-session/agent-session-wire'
 import type { StructuredAgentId } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
@@ -60,10 +61,15 @@ type SendContext = Pick<
 >
 
 /** Capture only live host authority; the writer decides and persists queue or immediate admission. */
-/** Idle with nothing owed, so a send goes straight to the agent rather than into the queue. */
+/** Idle with nothing owed and no question it could answer, so SQL admission sends it straight on. */
 async function sendsNow(ctx: SendContext): Promise<boolean> {
   const work = await ctx.currentWork?.()
-  return !!work && !work.working() && !work.owesAnySend()
+  return (
+    !!work &&
+    !work.working() &&
+    !work.owesAnySend() &&
+    !(work.hasActionablePrompt() && !pendingPromptsAllUnanswerableHere(work.actionablePrompts()))
+  )
 }
 
 export async function admitStructuredAgentSessionSend(
@@ -121,7 +127,7 @@ export async function admitStructuredAgentSessionSend(
   ) {
     targetSelection = undefined
   }
-  // Refused now, in words the composer shows, rather than as a card that can never send.
+  // Refused now, with a reason the composer words, rather than as a card that can never send.
   const approvalRefusal =
     targetSelection && record && targetSelection.agent !== record.provider
       ? queuedPickApprovalRefusal(targetSelection.agent, record)
@@ -131,7 +137,7 @@ export async function admitStructuredAgentSessionSend(
       ok: false as const,
       refusal: refuse(
         'agent_session_operation_invalid',
-        { reason: 'optionRejected' },
+        { reason: 'pickDropsApprovals' },
         approvalRefusal
       )
     }

@@ -211,6 +211,11 @@ function baseWriteNoticeSentences(
       t('session.writeNotice.shortenMessage', 'Shorten or split it, then send it again.'),
     optionRejected: () =>
       t('session.writeNotice.optionRejected', "The agent didn't accept this setting."),
+    pickDropsApprovals: () =>
+      t(
+        'session.writeNotice.pickDropsApprovals',
+        "That agent can't ask before it acts, and this chat asks for approval, so the chat stays on its agent."
+      ),
     goalsUnsupported: () =>
       t('session.writeNotice.goalsUnsupported', "This agent doesn't support goals."),
     goalsDisabled: () =>
