@@ -40,7 +40,10 @@ export function listClaudeProfileHistoryHomes(dataRoot: string): string[] {
 }
 
 /** Async `listClaudeProfileHomes`. */
-export async function listClaudeProfileHomesAsync(dataRoot: string): Promise<string[]> {
+export async function listClaudeProfileHomesAsync(
+  dataRoot: string,
+  { includeRetainedHistory = false } = {}
+): Promise<string[]> {
   const root = join(dataRoot, 'claude-profiles')
   const ids = await readdir(root).catch(() => [])
   const homes = await Promise.all(
@@ -48,7 +51,7 @@ export async function listClaudeProfileHomesAsync(dataRoot: string): Promise<str
       const home = join(root, id, 'home')
       const [info, marker] = await Promise.all([
         lstat(home).catch(() => null),
-        lstat(join(root, id, PROFILE_MARKER)).catch(() => null)
+        includeRetainedHistory ? true : lstat(join(root, id, PROFILE_MARKER)).catch(() => null)
       ])
       return info?.isDirectory() && marker ? home : null
     })

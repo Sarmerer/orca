@@ -11,13 +11,14 @@ import type {
   StateWriteListener,
   WorktreeMetaWriteListener
 } from './profile-writing/write-scheduling'
-import type { PartitionEditorViews } from './workspace-sessions/layout-editor-views'
+import type { PartitionHeldLayout } from './workspace-sessions/held-layouts'
 import type { ActiveViewPreference } from '../preferences/active-view-preference'
 import {
   getProfileTerminalScrollbackSnapshotRoot,
   type TerminalScrollbackSnapshotStorage
 } from '../../pty/scrollback/terminal-scrollback-snapshots'
 import { ProtectedSecretPersistence } from '../../credentials/protected-secret-persistence'
+import type { KeyedJsonRowCache } from '../../sqlite/row-cache/keyed-json-row-cache'
 import { getDataFile, getGithubCacheFile } from './user-data-path'
 import { dirname, join } from 'node:path'
 import { STALE_DURABLE_WRITE_TEMP_AGE_MS } from '../tracking-repos/worktree-metadata-normalization'
@@ -32,7 +33,7 @@ import type {
   AutomationStorageAuthority
 } from '../scheduling-automations/automation-owner-projection'
 import type { ProfileStatePersistenceAuthority } from './profile-writing/profile-state-authority'
-import type { AutomationRun } from '../../../shared/automations/history/automation-run'
+import { AutomationRunsChangeTracker } from './automation-state/automation-runs-change-tracker'
 import { resolveNewPaneShellPath } from '../migrating-orcad-catalog/terminal-history/orcad-shell-history-installer'
 import { OrcadTerminalRestoreHintStore } from '../migrating-orcad-catalog/terminal-history/orcad-terminal-restore-hint-store'
 
@@ -43,6 +44,8 @@ export type DurableProfileStateMutation<T> = {
   rollback?: () => void
   /** Absent means any host may have changed; otherwise notify only listed partitions. */
   writtenHostIds?: readonly ExecutionHostId[]
+  /** The workspaces a listed host's write changed; a listed host absent here may have changed any. */
+  writtenWorkspaces?: ReadonlyMap<ExecutionHostId, ReadonlySet<string>>
 }
 
 export type StoreRuntimeOptions = {
@@ -85,7 +88,7 @@ export class StoreRuntimeState {
   firstPendingSaveAt: number | null = null
   /** Null requests complete-document fallback. */
   dirtyProfileStateDomains: Set<string> | null = new Set()
-  pendingAutomationRunsAfter: readonly AutomationRun[] | undefined
+  readonly automationRunsChanges = new AutomationRunsChangeTracker()
   githubCacheDirty = false
   githubCachePersistedAt = Date.now()
   githubCachePersistTimer: ReturnType<typeof setTimeout> | null = null
@@ -94,6 +97,8 @@ export class StoreRuntimeState {
   githubCacheLegacyFileHash: string | null = null
   /** The saved cache or an older build's sidecar was unreadable at load: save nothing this session. */
   githubCachePersistenceDisabled = false
+  /** Held between saves; suspend and saves while fenced (maintenance, quit) close it. */
+  githubCacheRows: KeyedJsonRowCache | null = null
   readonly githubCacheWriteListeners = new Set<() => void>()
   readonly staleGithubCacheTempCleanup: Promise<void>
   readonly staleProfileStateTempCleanup: Promise<void>
@@ -116,7 +121,7 @@ export class StoreRuntimeState {
   /** In-memory host/leaf binding generations; layout-owner builds only. */
   readonly ptyBindingGenerations = new Map<string, number>()
   /** In-memory editor views by partition; layout-owner builds only. */
-  readonly layoutEditorViews = new Map<ExecutionHostId, PartitionEditorViews>()
+  readonly heldLayouts = new Map<ExecutionHostId, PartitionHeldLayout>()
   readonly stateWriteListeners = new Set<StateWriteListener>()
   readonly worktreeMetaWriteListeners = new Set<WorktreeMetaWriteListener>()
   // This store's workspaceMetadata position: a new epoch per process, one seq per published record.

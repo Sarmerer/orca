@@ -1,21 +1,26 @@
 import { MessageSquare, SquareTerminal } from 'lucide-react-native'
 import type { ActionSheetAction } from '../../../components/sheets/ActionSheetModal'
-import { translate } from '../../../i18n/mobile-i18n'
+import type { Translate } from '../../../i18n/mobile-i18n'
 import { resolveMobileNativeChat, type MobileNativeChatTab } from './mobile-native-chat-eligibility'
 
+type ToggleTab = MobileNativeChatTab & {
+  id: string
+  terminal: string | null
+}
+
 export function getMobileNativeChatToggleActions(args: {
-  tab: (MobileNativeChatTab & { id: string }) | null
+  terminalHandle: string | null
+  tabs: readonly ToggleTab[]
   isTabChatView: (tabId: string) => boolean
   nativeChatTranscriptIsLocalReadable: boolean
-  onClose: () => void
   onToggle: (tabId: string) => void
+  t: Translate
 }): ActionSheetAction[] {
-  const { tab, isTabChatView, onClose, onToggle } = args
-  // Structured agent-session tabs have no same-tab terminal to switch to.
-  if (
-    tab?.type !== 'terminal' ||
-    !resolveMobileNativeChat(tab, args.nativeChatTranscriptIsLocalReadable)
-  ) {
+  const { terminalHandle, tabs, isTabChatView, onToggle } = args
+  const tab = terminalHandle
+    ? tabs.find((candidate) => candidate.terminal === terminalHandle)
+    : null
+  if (!tab || !resolveMobileNativeChat(tab, args.nativeChatTranscriptIsLocalReadable)) {
     return []
   }
   const isChat = isTabChatView(tab.id)
@@ -23,14 +28,10 @@ export function getMobileNativeChatToggleActions(args: {
     {
       id: 'toggleChatView',
       label: isChat
-        ? translate(
-            'session.nativeChatToggleAction.switchToTerminalView',
-            'Switch to terminal view'
-          )
-        : translate('session.nativeChatToggleAction.switchToChatView', 'Switch to chat view'),
+        ? args.t('session.nativeChatToggleAction.switchToTerminalView', 'Switch to terminal')
+        : args.t('session.nativeChatToggleAction.switchToChatView', 'Switch to chat'),
       icon: isChat ? SquareTerminal : MessageSquare,
       onPress: () => {
-        onClose()
         onToggle(tab.id)
       }
     }

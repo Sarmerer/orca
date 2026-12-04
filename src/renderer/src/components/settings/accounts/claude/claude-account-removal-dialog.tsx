@@ -214,7 +214,7 @@ function ClaudeAccountRemovalContent({
             )
           }}
         >
-          {deletes
+          {deletes || history.status === 'deletedByHost'
             ? t('settings.accounts.claudeRemoveWithHistory', 'Remove account and conversations')
             : t('auto.components.settings.AccountsPane.699680a328', 'Remove account')}
         </Button>

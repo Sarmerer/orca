@@ -46,8 +46,9 @@ export type StructuredAgentAccountHomeRequest = {
   /** Where the chat runs; null for a read with no workspace (the model catalog). */
   location: AgentSessionExecutionLocation | null
   /** A `read` has no side effects: it syncs no home, starts no bridge, clears no selection.
-   *  `identity` is a read that names the selected account before its folder exists. */
-  purpose: 'launch' | 'read' | 'identity'
+   *  `identity` is a read that names the selected account before its folder exists. `catalog`
+   *  is a read of the account a new chat would launch on, so its models match that chat's. */
+  purpose: 'launch' | 'read' | 'identity' | 'catalog'
   /** The launch's workspace directory on this host; a read has none. */
   workspacePath: (() => Promise<string>) | null
   /** The permission mode a new chat starts in, when it names one. */
@@ -101,9 +102,13 @@ export type StructuredAgentLaunchCheck = {
   resolveLaunch: (
     env: Record<string, string>,
     commandSettings: StructuredAgentCommandSettings
-  ) => { command: string; prefixArgs: string[]; env: Record<string, string> }
+  ) =>
+    | Promise<{ command: string; prefixArgs: string[]; env: Record<string, string> }>
+    | { command: string; prefixArgs: string[]; env: Record<string, string> }
   /** The ascending releases that binary's `--version` must reach; see `agentCliMinimumVersion`. */
   minimumVersions: readonly string[]
+  /** Arguments before `--version`. */
+  versionArgs?: readonly string[]
 }
 
 export type StructuredAgentChatProgram = {
@@ -140,6 +145,9 @@ export type StructuredAgentRuntimeMetadata = StructuredAgentCliConversations & {
   /** Whether a start of an existing chat launches under the account `resolveAccountHome` picks now
    *  rather than the one its record pins; absent keeps the record's. */
   launchFollowsSelection?: () => boolean
+  /** A chat with no conversation yet follows the selection: its launch, model list and sign-in
+   *  verdict use the account `resolveAccountHome` picks now. */
+  followsSelectionBeforeFirstTurn?: true
 }
 
 export type StructuredAgentRuntimeRegistration = StructuredAgentRuntimeMetadata & {

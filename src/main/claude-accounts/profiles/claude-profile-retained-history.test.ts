@@ -21,6 +21,14 @@ import {
   measureRetainedClaudeHistory,
   removeClaudeProfileFolder
 } from './claude-profile-retained-history'
+import { removeClaudeAccountFolder } from '../sign-in/claude-account-folder'
+
+vi.mock('../../macos-keychain/generic-password', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  execSecurityCommand: async () => {
+    throw new Error('No fixture Keychain item')
+  }
+}))
 
 // Runs a change right after a chosen directory is listed, as a concurrent writer would.
 const afterListing = vi.hoisted(() => new Map<string, () => void>())
@@ -148,7 +156,7 @@ describe('Claude account retained history', () => {
     const f = fixture()
     const shared = snapshot(f.systemDefault)
     const other = snapshot(f.other)
-    await removeClaudeProfileFolder(f.folder, {
+    await removeClaudeAccountFolder(dirname(dirname(f.folder)), 'a', {
       deleteRetainedHistory: false,
       sharedHome: f.systemDefault
     })
@@ -324,6 +332,32 @@ describe('Claude account retained history', () => {
         chmodSync(f.home, 0o700)
       }
     })
+
+    it.skipIf(process.getuid?.() === 0)(
+      'rejects an unreadable account folder and can retry',
+      () => {
+        const f = fixture()
+        const shared = snapshot(f.systemDefault)
+        const other = snapshot(f.other)
+        chmodSync(f.folder, 0o000)
+        try {
+          expect(runGuestScript(GUEST_MEASURE_HISTORY_SCRIPT, [f.folder]).status).not.toBe(0)
+          expect(
+            runGuestScript(GUEST_REMOVE_KEEPING_HISTORY_SCRIPT, [f.folder, 'keep']).status
+          ).not.toBe(0)
+          expect(
+            runGuestScript(GUEST_REMOVE_KEEPING_HISTORY_SCRIPT, [f.folder, 'delete']).status
+          ).not.toBe(0)
+        } finally {
+          chmodSync(f.folder, 0o700)
+        }
+        expect(existsSync(join(f.home, '.credentials.json'))).toBe(true)
+        expect(runGuestScript(GUEST_REMOVE_KEEPING_HISTORY_SCRIPT, [f.folder, 'keep']).status).toBe(
+          0
+        )
+        expectKept(f, shared, other)
+      }
+    )
 
     it('deletes them only when asked', () => {
       const f = fixture()

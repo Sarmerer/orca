@@ -6,6 +6,7 @@ import type {
   TabGroup
 } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
 import { resolveUnifiedTabLabel } from '../../../../../shared/workspace-layout/tab-groups/tab-title-resolution'
+import { readLiveTabLabel } from '@/store/keyed-subscriptions/live-tab-title-store'
 import { readStructuredChatTabName } from '@/runtime/native-chat/naming/structured-chat-tab-name'
 import type { AppState } from '../../../store/types'
 import { sanitizeRecentTabIds } from '../../../store/slices/tabs/tab-selection-history'
@@ -13,7 +14,10 @@ import {
   getActiveTabNavOrder,
   type VisibleTabRef
 } from '../../../lib/workspace/tabs/order/group-tab-order'
-import { getActiveEntityIdForTabType, type TypeCyclableTab } from '../../terminal/tab-type-cycle'
+import {
+  getActiveEntityIdForTabType,
+  type TypeCyclableTab
+} from '../../../lib/workspace/tabs/tab-type-cycle'
 
 export type RecentTabSwitcherItem = TypeCyclableTab & {
   key: string
@@ -86,9 +90,13 @@ function getTabLabel(
   fallback: string,
   state: AppState
 ): string {
-  return tab?.contentType === 'agent-session'
-    ? readStructuredChatTabName(tab, state)
-    : resolveUnifiedTabLabel(tab, generatedTitlesEnabled, fallback)
+  const effectiveTab =
+    tab && readLiveTabLabel(tab.id, tab.label) !== tab.label
+      ? { ...tab, label: readLiveTabLabel(tab.id, tab.label) }
+      : tab
+  return effectiveTab?.contentType === 'agent-session'
+    ? readStructuredChatTabName(effectiveTab, state)
+    : resolveUnifiedTabLabel(effectiveTab, generatedTitlesEnabled, fallback)
 }
 
 function toSwitcherItem(

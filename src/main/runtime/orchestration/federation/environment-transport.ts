@@ -21,6 +21,11 @@ export type OrchestrationEnvironmentCallOptions = {
   prepareGuard?: RuntimeRequestGuard
   contractVerified?: boolean
   expectedEnvironmentPairingRevision?: number
+  /** Probe a server for a read without making it an active status/connection owner. */
+  observeOnly?: true
+  signal?: AbortSignal
+  /** Only send if this host already has a ready connection; never wake an idle or disconnected server. */
+  readyOnly?: boolean
 }
 
 export type OrchestrationEnvironmentSendOptions = {
@@ -28,10 +33,16 @@ export type OrchestrationEnvironmentSendOptions = {
   prepareGuard?: RuntimeRequestGuard
   /** Send only to this host incarnation; any other answers runtime_environment_changed before sending. */
   expectedRuntimeId?: string
+  observeOnly?: true
+  signal?: AbortSignal
+  /** Only send if this host already has a ready connection; never wake an idle or disconnected server. */
+  readyOnly?: boolean
 }
 
 export type OrchestrationEnvironmentTransport = {
   resolve(selector: string): OrchestrationWorkerServer | Promise<OrchestrationWorkerServer>
+  /** Every server paired to this host, by id and name. */
+  list?(): Promise<readonly { environmentId: string; name: string }[]>
   /** False once the server is removed from this host, so its relays stop instead of retrying forever. */
   hasEnvironment?(environmentId: string): boolean | Promise<boolean>
   call(
@@ -45,6 +56,8 @@ export type OrchestrationEnvironmentTransport = {
   ): Promise<RuntimeRpcResponse<unknown>>
   /** Fires when a server's status turns verified, so backed-off relays retry at once. */
   onEnvironmentVerified?(listener: (environmentId: string) => void): () => void
+  /** Fires when a paired server is removed, so cached verification state is released immediately. */
+  onEnvironmentRemoved?(listener: (environmentId: string) => void): () => void
 }
 
 export function fingerprintOrchestrationPeer(publicKeyB64: string): string {

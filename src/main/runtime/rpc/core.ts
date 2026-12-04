@@ -1,7 +1,14 @@
+import type {
+  DelegatedPhoneServerOfferParams,
+  DelegatedPhoneServerOfferResult
+} from '../../../shared/remote-runtime/pairing/delegated-phone-server-offer-contract'
+import type { DeclareOrcaAccountParams } from '../../../shared/remote-runtime/pairing/paired-desktop-account-contract'
 import type { RuntimeClientCapabilities } from './callers/runtime-client-capabilities'
 import type { ZodError, ZodType } from 'zod'
+import type { AgentLaunchResult } from '../../../shared/agent-launch/contracts/agent-launch-intent'
 import type { TerminalStreamFrame } from '../../../shared/terminal/stream/terminal-stream-protocol'
 import type { OrcaRuntimeService } from '../orca-runtime'
+import type { RelayPhoneReader } from '../mobile-desktop-relay/mobile-relay-host-rows-announcer'
 import type { OrchestrationCompatibilityCallerAuthority } from '../orchestration/terminal-authority/orchestration-compatibility-authority'
 import type { StructuredAgentCliSourceEvidence } from '../../native-chat/conversation-adoption/structured-agent-cli-source'
 import type {
@@ -24,6 +31,7 @@ import type { OrchestrationEntryCaller } from '../orchestration/addressing/orche
 import type { RpcCallerIdentity } from './callers/rpc-caller-identity'
 import type { OrcadPeerDesktopsResult } from '../../../shared/remote-runtime/orcad-lifecycle/orcad-peer-desktops-contract'
 import type { RpcBinarySender } from './transports/rpc-binary-sender'
+import type { RpcCallerScope } from './callers/rpc-caller-scope'
 import type { RpcMethodPermission } from './callers/rpc-method-permission'
 import type { OrcadFeatureRequirement } from './startup/orcad-readiness'
 import {
@@ -39,6 +47,10 @@ import type {
   PairingCreateOfferResult
 } from '../../../shared/remote-runtime/pairing/pairing-create-offer-contract'
 import type {
+  PairingListDevicesResult,
+  PairingRevokeDeviceResult
+} from '../../../shared/remote-runtime/pairing/pairing-device-admin-contract'
+import type {
   ExchangePairingTicketParams,
   ExchangePairingTicketResult
 } from '../../../shared/remote-runtime/pairing/ticket-exchange-contract'
@@ -47,6 +59,15 @@ import type {
 export type DeviceSelfRpcContext = {
   registerDeviceKey(params: RegisterDeviceKeyParams): RegisterDeviceKeyResult
   exchangePairingTicket(params: ExchangePairingTicketParams): ExchangePairingTicketResult
+  /** A paired desktop's claimed Orca account; ignored for any other device. */
+  declareOrcaAccount(
+    account: DeclareOrcaAccountParams['account'],
+    clientInstanceId?: DeclareOrcaAccountParams['clientInstanceId']
+  ): void
+  /** What this connection declared, so desktops sharing one paired row each name their own. */
+  orcaAccount(): DeclareOrcaAccountParams['account']
+  /** The desktop installation this connection declared, if any. */
+  clientInstanceId(): string | undefined
 }
 
 export type PairingRpcContext = {
@@ -54,9 +75,16 @@ export type PairingRpcContext = {
   provisionRelay(params: PairingProvisionRelayParams): Promise<DeviceCredentialInstalled>
 }
 
-// Mints new pairing credentials, so only the host owner's local transport provides it.
-export type PairingOffersRpcContext = {
-  create(params: PairingCreateOfferParams): Promise<PairingCreateOfferResult>
+// Only the host owner's local transport provides pairing administration.
+export type PairingAdminRpcContext = {
+  create(
+    params: PairingCreateOfferParams,
+    createdByDeviceId?: string,
+    /** The desktop installation whose terminal asked: the phone that pairs is named by it. */
+    createdByClientInstanceId?: string
+  ): Promise<PairingCreateOfferResult>
+  listDevices(): PairingListDevicesResult
+  revokeDevice(deviceId: string): PairingRevokeDeviceResult
 }
 
 export type RpcEnvelopeMeta = {
@@ -129,9 +157,16 @@ export type RpcContext = {
   // Host-assigned transport identity; absent means the caller could not be established.
   caller?: RpcCallerIdentity
   // Set only by the in-process plugin host: the plugin a call acts for, kept as provenance.
-  plugin?: { key: string; name: string; assertActive?: () => void }
+  plugin?: {
+    key: string
+    name: string
+    assertActive?: () => void
+    onAgentLaunchPublished?: (surface: AgentLaunchResult) => void
+  }
   // Only phones receive truncated payloads; undefined in-process callers remain unclipped.
   clientKind?: 'mobile' | 'runtime'
+  /** What the transport proved this caller may do; absent means this host's owner. */
+  callerScope?: RpcCallerScope
   // Session-tab streams re-project with .current; other readers use the request-time clientCapabilities.
   capabilitySource?: RuntimeClientCapabilities
   // Trust socket-negotiated capabilities, never destructive request assertions.
@@ -144,6 +179,9 @@ export type RpcContext = {
   markWorkerDoneMutationEffectFree?: () => void
   // Prompt retries stop once PTY write effects become ambiguous.
   markMutationEffectPossible?: () => void
+  // Saves the operation identity an effect will use, so a restart resumes it instead of minting anew.
+  checkpointMutationReceipt?: (checkpoint: unknown) => void
+  pendingMutationCheckpoint?: unknown
   // Commit operation identity with worker-start so crash recovery can inspect it.
   orchestrationMutation?: {
     callerFingerprint: string
@@ -165,12 +203,21 @@ export type RpcContext = {
   // Pin authenticated federation identity without exposing its token to handlers or storage.
   authenticatedCallerFingerprint?: string
   pairing?: PairingRpcContext
-  pairingOffers?: PairingOffersRpcContext
+  // Authenticated phones only: this host's current direct endpoints, so a moved address can be followed.
+  pairingDirectEndpoints?: () => Promise<string[]>
+  pairingAdmin?: PairingAdminRpcContext
   deviceSelf?: DeviceSelfRpcContext
   // Available only on a desktop relay for its configured servers.
   mobileRelayHosts?: {
-    list(): MobileRelayHostsListResult | Promise<MobileRelayHostsListResult>
-    worktrees(hostId: string): Promise<MobileRelayHostWorktreesResult>
+    list(
+      reader?: RelayPhoneReader
+    ): MobileRelayHostsListResult | Promise<MobileRelayHostsListResult>
+    worktrees(
+      hostId: string,
+      reader?: RelayPhoneReader,
+      options?: { coarseActivity: true }
+    ): Promise<MobileRelayHostWorktreesResult>
+    releaseRowHolds?(connectionId: string): void
   }
   // Authenticated runtime devices see which other desktops share this server.
   peerDesktops?: {
@@ -178,9 +225,17 @@ export type RpcContext = {
     /** Tags this socket with the caller's installation until it closes. */
     declare(clientInstanceId: string): void
   }
-  // Authenticated runtime devices may manage only their own delegated phones.
+  // Authenticated runtime devices manage the phones of the installation they name. A claim is enough:
+  // the same device can already open a terminal here and revoke any device as this host's owner.
   delegatedMobileDevices?: {
-    sync(phones: readonly DelegatedPhone[]): DelegatedMobileDeviceSyncResult
+    sync(
+      phones: readonly DelegatedPhone[],
+      clientInstanceId?: string
+    ): DelegatedMobileDeviceSyncResult
+  }
+  // A desktop-relayed phone row only: a pairing of the phone's own with this host, chained to that row.
+  delegatedPhoneServerOffers?: {
+    create(params: DelegatedPhoneServerOfferParams): Promise<DelegatedPhoneServerOfferResult>
   }
   // Binary terminal transport is absent on Unix and non-E2EE WebSocket paths.
   sendBinary?: RpcBinarySender
@@ -208,6 +263,8 @@ export type RpcTypedMethod<TName extends string, TSchema extends ZodType | null,
   readonly params: TSchema
   // Startup phases this method needs; the dispatcher waits for them, bounded (orcad only).
   readonly requires?: OrcadFeatureRequirement<RpcParsedParams<TSchema>>
+  /** Set only by defineLayoutWriteMethod. */
+  readonly answersLayoutWrite?: true
   readonly handler: (params: RpcParsedParams<TSchema>, ctx: RpcContext) => TResult
 }
 
@@ -244,6 +301,7 @@ type RpcMethodWithParams<P> = {
   readonly requires?: OrcadFeatureRequirement<P>
   // Set only by defineOrchestrationMethod, whose checked handler the registry requires.
   readonly orchestrationAccess?: OrchestrationMethodAccessDeclaration
+  readonly answersLayoutWrite?: true
   readonly handler: (params: P, ctx: RpcContext) => unknown
 }
 

@@ -112,7 +112,7 @@ describe('Claude account removal dialog', () => {
         'Orca on this computer also deletes the conversations kept only for this account. Update Orca there to keep them.'
       )
     ).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Remove account' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove account and conversations' }))
     await act(async () => {})
     expect(api.remove).toHaveBeenCalledWith({
       accountId: 'a',

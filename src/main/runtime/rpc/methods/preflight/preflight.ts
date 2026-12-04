@@ -5,8 +5,9 @@ import {
   type InstalledAgentDetectionOptions
 } from '../../../../preflight/installed-agent-detection'
 import { resolveQualifiedAgentDetectionHost } from './preflight-workspace-target'
+import { listInstalledWorkspaceAgents } from './installed-agents'
 import { runPreflightCheck } from '../../../../preflight/agent-detection'
-import { detectRemoteWindowsTerminalCapabilities } from '../../../../ipc/preflight-remote-windows-terminal-capabilities'
+import { detectRemoteWindowsTerminalCapabilities } from '../../../../ipc/preflight/preflight-remote-windows-terminal-capabilities'
 
 import {
   assertAgentDetectionHostRunning,
@@ -15,14 +16,16 @@ import {
 } from '../../../../preflight/workspace-agent-detection'
 import {
   PreflightAgentRefresh,
+  PreflightAgentDetection,
   PreflightProjectAgentDetection,
   PreflightCheck,
   PreflightDetectRemoteAgents,
-  PreflightDetectRemoteWindowsTerminalCapabilities
+  PreflightDetectRemoteWindowsTerminalCapabilities,
+  PreflightAgentModels
 } from '../../../../../shared/rpc-contract/preflight/preflight-params'
 
 /** This host's command overrides, so a configured CLI outside PATH is listed like a detected one. */
-function hostDetectionOptions(
+export function hostDetectionOptions(
   runtime: OrcaRuntimeService
 ): InstalledAgentDetectionOptions | undefined {
   try {
@@ -37,10 +40,23 @@ function hostDetectionOptions(
 
 export const PREFLIGHT_METHODS = [
   defineMethod({
+    name: 'preflight.installedAgents',
+    permission: 'workspace',
+    params: PreflightAgentDetection,
+    handler: (params, { runtime }) => listInstalledWorkspaceAgents(runtime, params)
+  }),
+  defineMethod({
+    name: 'preflight.agentModels',
+    permission: 'workspace',
+    params: PreflightAgentModels,
+    handler: async (params, ctx) =>
+      (await import('./workspace-agent-models')).readWorkspaceAgentModels(params, ctx)
+  }),
+  defineMethod({
     name: 'preflight.check',
     permission: 'workspace',
     params: PreflightCheck,
-    handler: async (params) => runPreflightCheck(params.force)
+    handler: (params) => runPreflightCheck(params.force)
   }),
   defineMethod({
     name: 'preflight.detectAgents',

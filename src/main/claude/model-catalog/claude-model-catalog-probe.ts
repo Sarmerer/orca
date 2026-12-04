@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { agentModelCatalogInputStamp } from '../../native-chat/agent-model-catalog/agent-model-catalog-input-stamp'
 import { withOrcaClaudeChatEntrypoint } from '../../../shared/agent-launch/startup/claude-chat-entrypoint'
 import { waitForPromiseWithSignal } from '../../../shared/concurrency/abort-signal-reason'
+import type { ClaudeCliLaunch } from '../cli-capabilities/claude-cli-flag-support'
 import {
   assertStructuredAgentResolutionCurrent,
   type StructuredAgentResolutionOperation
@@ -23,10 +24,10 @@ import {
   catalogListingDirectory
 } from '../../../shared/shell/command-resolution/node-cli-command-resolution'
 import {
-  CLAUDE_DEFAULT_SETTING_SOURCES,
   resolveClaudeStructuredInvocation,
   type ClaudeStructuredLaunchPartDeps
 } from '../structured/launch/claude-structured-launch-resolution'
+import { CLAUDE_DEFAULT_SETTING_SOURCES } from '../structured/launch/claude-discovery-options'
 import {
   resolveClaudeChildEnvSources,
   type ClaudeEnvDeps
@@ -62,6 +63,8 @@ export async function runClaudeListing(
     cwd?: string
     signal?: AbortSignal
     isCurrent?: () => boolean
+    /** Flags that decide what this CLI loads (a chat's discovery options), read for the resolved CLI. */
+    discovery?: (launch: ClaudeCliLaunch) => Promise<readonly string[]>
   }
 ): Promise<string> {
   // Explicitly pinning the default directory changes the CLI's Keychain identity.
@@ -72,6 +75,12 @@ export async function runClaudeListing(
     })),
     request.signal
   )
+  const discoveryArgs = request.discovery
+    ? await waitForPromiseWithSignal(
+        request.discovery({ command, prefixArgs, cwd: request.cwd ?? process.cwd(), env }),
+        request.signal
+      )
+    : []
   const run = (args: readonly string[]) => {
     request.signal?.throwIfAborted()
     if (request.isCurrent && !request.isCurrent()) {
@@ -94,12 +103,14 @@ export async function runClaudeListing(
   const result = await runClaudeBackgroundAttempts({
     agentId: 'claude',
     run: (strictMcp) =>
-      run(buildClaudeModelListArgs(strictMcp)).catch((error: unknown) => {
-        if (error instanceof AgentModelCatalogProbeError) {
-          return error
+      run([...buildClaudeModelListArgs(strictMcp, discoveryArgs), ...discoveryArgs]).catch(
+        (error: unknown) => {
+          if (error instanceof AgentModelCatalogProbeError) {
+            return error
+          }
+          throw error
         }
-        throw error
-      }),
+      ),
     failedExit: (outcome) =>
       outcome instanceof AgentModelCatalogProbeError && outcome.reason === 'exit'
         ? outcome.failedExit
@@ -149,14 +160,10 @@ export function createClaudeModelCatalogProbe(
     }
     const sources = await resolveClaudeChildEnvSources(launchDeps)
     assertStructuredAgentResolutionCurrent(operation)
+    const configDir = requireLegacyAgentSessionAccountHome(accountHome).path
     const { command, prefixArgs, env, account } = await resolveClaudeStructuredInvocation(
       launchDeps,
-      (base) => ({
-        ...base,
-        ...claudeConfigDirEnvPatch(requireLegacyAgentSessionAccountHome(accountHome).path, {
-          env: base
-        })
-      }),
+      (base) => ({ ...base, ...claudeConfigDirEnvPatch(configDir, { env: base }) }),
       sources
     )
     assertStructuredAgentResolutionCurrent(operation)
@@ -176,7 +183,11 @@ export function createClaudeModelCatalogProbe(
         prefixArgs,
         cwd: listIn ?? process.cwd(),
         env: launchDirectory ? envWithPathRelativeTo(env, launchDirectory) : env,
-        configFiles: [join(requireLegacyAgentSessionAccountHome(accountHome).path, 'settings.json')]
+        configFiles: [
+          join(configDir, 'settings.json'),
+          // Gateway model discovery lists from this cache, which Claude Code rewrites on its own.
+          join(configDir, 'cache', 'gateway-models.json')
+        ]
       }),
       identity: {
         command,

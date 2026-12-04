@@ -1,7 +1,6 @@
 import { routeNativeChatHref } from '../../../../../../shared/native-chat/file-access/native-chat-href-routing'
 import type { NativeChatHrefRoute } from '../../../../../../shared/native-chat/file-access/native-chat-href-routing'
-import { WINDOWS_DRIVE_PATH_PREFIX } from '../../../../../../shared/file-links/file-uri-path'
-import { normalizeAbsolutePath } from '../../../../../../shared/file-links/file-link-path-normalization'
+import { toWindowsHostDrivePath } from '../../../../../../shared/file-links/file-uri-path'
 import {
   parseExplicitFileLinkTarget,
   resolveExplicitFileLinkTarget,
@@ -31,7 +30,7 @@ function resolvePathText(
     return null
   }
   // Explicit agent-authored hrefs bypass automatic terminal-detection filename filters.
-  const resolved = resolveExplicitFileLinkTarget(parsed, context.worktreePath)
+  const resolved = resolveExplicitFileLinkTarget(parsed, context.pathBase ?? context.worktreePath)
   if (!resolved) {
     return null
   }
@@ -43,16 +42,15 @@ function resolvePathText(
   }
 }
 
-// Chats open a drive-letter workspace as native Windows (no WSL mapping), so URL-style /D:/… there is D:.
+// Same host rule as the terminal check that underlines detected chat paths, so a click opens what was checked.
 function routeNativeChatFileHref(
   href: string | undefined,
+  base: string,
   worktreePath: string
 ): NativeChatHrefRoute {
   const route = routeNativeChatHref(href)
-  return route.kind === 'file' &&
-    WINDOWS_DRIVE_PATH_PREFIX.test(route.pathText) &&
-    normalizeAbsolutePath(worktreePath)?.rootKind === 'windows'
-    ? { ...route, pathText: route.pathText.slice(1) }
+  return route.kind === 'file'
+    ? { ...route, pathText: toWindowsHostDrivePath(route.pathText, base, worktreePath) }
     : route
 }
 
@@ -63,12 +61,13 @@ export function resolveNativeChatFileLink(
   if (!context) {
     return null
   }
-  const route = routeNativeChatFileHref(href, context.worktreePath)
+  const base = context.pathBase ?? context.worktreePath
+  const route = routeNativeChatFileHref(href, base, context.worktreePath)
   if (route.kind !== 'file') {
     return null
   }
   if (route.pathKind === 'literal') {
-    const absolutePath = resolveExplicitFileLinkTargetPath(route.pathText, context.worktreePath)
+    const absolutePath = resolveExplicitFileLinkTargetPath(route.pathText, base)
     return absolutePath
       ? {
           absolutePath,

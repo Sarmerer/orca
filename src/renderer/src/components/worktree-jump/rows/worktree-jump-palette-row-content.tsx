@@ -1,5 +1,5 @@
 import React from 'react'
-import { ShortcutKeyCombo } from '@/components/ShortcutKeyCombo'
+import { ShortcutKeyCombo } from '@/components/ui/ShortcutKeyCombo'
 import { translate } from '@/i18n/i18n'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import type { PaletteHostBadge } from '@/components/cmd-j/palette-host-badge'
@@ -287,9 +287,11 @@ export function PaletteState({
   subtitle: string
 }): React.JSX.Element {
   return (
-    <div className="px-5 py-8 text-center">
-      <p className="text-sm font-medium text-foreground">{title}</p>
-      <p className="mt-1 text-xs text-muted-foreground">{subtitle}</p>
+    <div className="flex items-center justify-center px-5 py-9 text-center">
+      <div>
+        <p className="text-sm font-medium leading-5 text-muted-foreground">{title}</p>
+        {subtitle ? <p className="mt-1 text-xs text-muted-foreground">{subtitle}</p> : null}
+      </div>
     </div>
   )
 }

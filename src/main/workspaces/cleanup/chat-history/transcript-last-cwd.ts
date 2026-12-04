@@ -21,8 +21,11 @@ function topLevelCwd(line: Buffer): string | null {
   }
 }
 
-/** The last top-level `cwd` a JSONL transcript recorded, reading whole records back from its end. */
-async function readLastRecordedCwd(filePath: string): Promise<string | null> {
+/** The last cwd a JSONL transcript recorded, reading whole records back from its end. */
+export async function readLastRecordedCwd(
+  filePath: string,
+  recordCwd: (line: Buffer) => string | null = topLevelCwd
+): Promise<string | null> {
   const handle = await open(filePath, 'r')
   try {
     const { size } = await handle.stat()
@@ -39,7 +42,7 @@ async function readLastRecordedCwd(filePath: string): Promise<string | null> {
           continue
         }
         const head = chunk.subarray(index + 1, lineEnd)
-        const cwd = topLevelCwd(pieces.length > 0 ? Buffer.concat([head, ...pieces]) : head)
+        const cwd = recordCwd(pieces.length > 0 ? Buffer.concat([head, ...pieces]) : head)
         if (cwd !== null) {
           return cwd
         }
@@ -48,7 +51,7 @@ async function readLastRecordedCwd(filePath: string): Promise<string | null> {
       }
       pieces.unshift(chunk.subarray(0, lineEnd))
       if (start === 0) {
-        return topLevelCwd(Buffer.concat(pieces))
+        return recordCwd(Buffer.concat(pieces))
       }
     }
     return null
@@ -57,29 +60,43 @@ async function readLastRecordedCwd(filePath: string): Promise<string | null> {
   }
 }
 
+export type IdleInGoneFolderVerdict = 'eligible' | 'idleGrace' | 'resumedElsewhere' | 'unreadable'
+
 /**
  * Re-read right before deletion: still idle, and not resumed elsewhere since. Orca resumes a chat
  * whose folder is gone at a live workspace's root (#17745), and the transcript keeps its first cwd.
  */
-export async function isStillIdleInGoneFolder(
+export async function checkStillIdleInGoneFolder(
   filePath: string,
   folderKey: string,
-  now: number
-): Promise<boolean> {
+  now: number,
+  readLastCwd: (filePath: string) => Promise<string | null> = readLastRecordedCwd
+): Promise<IdleInGoneFolderVerdict> {
   try {
     if (now - (await stat(filePath)).mtimeMs < WORKSPACE_CLEANUP_RULE_GRACE_MS) {
-      return false
+      return 'idleGrace'
     }
     // No recorded location means no proof the chat stayed in the gone folder: keep it.
-    const lastCwd = await readLastRecordedCwd(filePath)
+    const lastCwd = await readLastCwd(filePath)
     if (lastCwd === null) {
-      return false
+      return 'unreadable'
     }
     const lastFolder = await goneFolderOf(lastCwd)
     return lastFolder !== null && goneFolderKey(lastFolder) === folderKey
+      ? 'eligible'
+      : 'resumedElsewhere'
   } catch {
-    return false
+    return 'unreadable'
   }
+}
+
+export async function isStillIdleInGoneFolder(
+  filePath: string,
+  folderKey: string,
+  now: number,
+  readLastCwd: (filePath: string) => Promise<string | null> = readLastRecordedCwd
+): Promise<boolean> {
+  return (await checkStillIdleInGoneFolder(filePath, folderKey, now, readLastCwd)) === 'eligible'
 }
 
 const COMPANION_FILE_LIMIT = 2000
