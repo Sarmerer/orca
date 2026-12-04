@@ -261,6 +261,11 @@ it("reopens on the running agent's pane while a saved pick's models load, its pi
   expect(picker?.hasAttribute('data-picker-loading')).toBe(false)
   expect(commitOf(commits.at(-1) ?? '').rows).toBe(MODELS.claude.join('|'))
   expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
+  // Clicking the running agent's tab, already shown, keeps the pick.
+  await act(async () => {
+    fireEvent.click(screen.getByRole('tab', { name: 'Claude' }))
+  })
+  expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
   // The pick is a rail click away once its models land.
   view.rerender(<Harness onCommitRows={(rows) => commits.push(rows)} picked={picked} />)
   await act(async () => {

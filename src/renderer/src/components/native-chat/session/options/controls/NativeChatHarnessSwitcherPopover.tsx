@@ -146,8 +146,9 @@ function HarnessSwitcherBody({
   // Any pane change (rail, search pick, Cancel) remounts the input empty; the query clears with it.
   const [searchQuery, setSearchQuery] = usePaneSearchQuery(currentPaneAgent)
   const selectRailAgent = (next: TuiAgent) => {
-    showPane(next)
-    commitHarnessRailPick(next, harnessSwitch, chatEntries, onNotePick, refused)
+    if (showPane(next)) {
+      commitHarnessRailPick(next, harnessSwitch, chatEntries, onNotePick, refused)
+    }
   }
   // Only another agent's pane (agents loading, unlisted or models unread) waits; the live chat's never does.
   const opening = useHarnessSwitcherOpening(

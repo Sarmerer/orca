@@ -166,15 +166,21 @@ export function useOpeningPane<Agent extends string>(
   pending: boolean,
   entries: readonly AgentPickerEntry[],
   onSelectPane: (agent: Agent) => void
-): [Agent | null, (agent: Agent) => void] {
+): [Agent | null, (agent: Agent) => boolean] {
   const [openOnLive] = useState(() => {
     const picked = entries.find((entry) => entry.agent === pickedPane) ?? null
     return pickedPane !== activeAgent && (pending || !picked || catalogUnread(picked))
   })
   const [browsed, setBrowsed] = useState(false)
+  const pane = openOnLive && !browsed && activeAgent ? activeAgent : pickedPane
+  // False for the pane already shown: no pick (a reopen showing the running agent keeps the saved one).
   const showPane = (agent: Agent) => {
+    if (agent === pane) {
+      return false
+    }
     setBrowsed(true)
     onSelectPane(agent)
+    return true
   }
-  return [openOnLive && !browsed && activeAgent ? activeAgent : pickedPane, showPane]
+  return [pane, showPane]
 }
