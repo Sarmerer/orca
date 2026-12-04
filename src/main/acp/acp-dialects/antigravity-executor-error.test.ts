@@ -364,6 +364,42 @@ describe('Antigravity failed-turn row for a Google API error', () => {
     ).toMatchObject({ outcome: 'failure' })
     multiMsg.dispose()
 
+    // Interleaved messageIds keep independent fence state, and large LF-only chunks stay linear time.
+    const interleaved = new AcpTimelineTranslator({
+      sessionId: 'root',
+      dialect: ANTIGRAVITY_ACP_DIALECT,
+      agentName: 'Antigravity'
+    })
+    interleaved.openPrompt('prompt-1', 1)
+    const sendChunk = (messageId: string, text: string, at: number) =>
+      interleaved.notification(
+        'session/update',
+        {
+          sessionId: 'root',
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            messageId,
+            content: { type: 'text', text }
+          }
+        },
+        at
+      )
+    sendChunk('msg-a', '```\n', 2)
+    sendChunk('msg-b', 'separate message\n', 3)
+    const quotedOnA = sendChunk('msg-a', warning, 4)
+    sendChunk('msg-a', '\n```', 5)
+    expect(quotedOnA.some((e) => e.type === 'item.update' && e.body.kind === 'status')).toBe(false)
+    const bigLf = 'line of ordinary output text\n'.repeat(50_000)
+    const started = performance.now()
+    sendChunk('msg-b', bigLf, 6)
+    expect(performance.now() - started).toBeLessThan(200)
+    expect(
+      interleaved
+        .promptResult('prompt-1', { stopReason: 'end_turn' }, 7)
+        .find((e) => e.type === 'turn.end')
+    ).toMatchObject({ outcome: 'success' })
+    interleaved.dispose()
+
     // Dialects without reply-notice classification skip reply-stream scanning completely.
     const plainLane = new AcpTimelineTranslator({ sessionId: 'root', agentName: 'Plain' })
     let observed = 0

@@ -9,7 +9,6 @@ type CodeFence = { char: '`' | '~'; length: number }
 type LinePhase = 'indent' | 'fence' | 'opener-info' | 'closer-trail' | 'text'
 
 type ReplyStreamState = {
-  messageId?: string
   atLineStart: boolean
   pendingCr: boolean
   openFence: CodeFence | null
@@ -19,9 +18,8 @@ type ReplyStreamState = {
   openerInvalidBacktick: boolean
 }
 
-function createState(messageId?: string): ReplyStreamState {
+function createState(): ReplyStreamState {
   return {
-    ...(messageId !== undefined ? { messageId } : {}),
     atLineStart: true,
     pendingCr: false,
     openFence: null,
@@ -115,13 +113,8 @@ function stepChar(state: ReplyStreamState, ch: string): void {
   }
 }
 
-function nextLineBreak(text: string, from: number): number {
-  const lf = text.indexOf('\n', from)
-  const cr = text.indexOf('\r', from)
-  if (lf === -1) {
-    return cr
-  }
-  return cr === -1 || lf < cr ? lf : cr
+function streamKey(turn: string, messageId?: string): string {
+  return messageId !== undefined ? `${turn}\0${messageId}` : turn
 }
 
 export class AcpReplyStreamContext {
@@ -134,11 +127,8 @@ export class AcpReplyStreamContext {
     if (!this.enabled) {
       return false
     }
-    const state = this.turns.get(turn)
+    const state = this.turns.get(streamKey(turn, messageId))
     if (!state) {
-      return false
-    }
-    if (messageId !== undefined && state.messageId !== undefined && state.messageId !== messageId) {
       return false
     }
     const startsWithNewline = text.startsWith('\n') || text.startsWith('\r')
@@ -195,16 +185,15 @@ export class AcpReplyStreamContext {
     if (!this.enabled || text.length === 0) {
       return
     }
-    let state = this.turns.get(turn)
-    if (
-      !state ||
-      (messageId !== undefined && state.messageId !== undefined && state.messageId !== messageId)
-    ) {
-      state = createState(messageId)
-      this.turns.set(turn, state)
-    } else if (messageId !== undefined) {
-      state.messageId = messageId
+    const key = streamKey(turn, messageId)
+    let state = this.turns.get(key)
+    if (!state) {
+      state = createState()
+      this.turns.set(key, state)
     }
+    // Track next LF and CR positions lazily so LF-only or CR-only chunks never rescan the remaining suffix.
+    let nextLf = -2
+    let nextCr = -2
     for (let i = 0; i < text.length;) {
       if (state.pendingCr) {
         state.pendingCr = false
@@ -214,7 +203,13 @@ export class AcpReplyStreamContext {
         }
       }
       if (state.phase === 'text') {
-        const nl = nextLineBreak(text, i)
+        if (nextLf === -2 || (nextLf !== -1 && nextLf < i)) {
+          nextLf = text.indexOf('\n', i)
+        }
+        if (nextCr === -2 || (nextCr !== -1 && nextCr < i)) {
+          nextCr = text.indexOf('\r', i)
+        }
+        const nl = nextLf === -1 ? nextCr : nextCr === -1 || nextLf < nextCr ? nextLf : nextCr
         if (nl === -1) {
           return
         }
@@ -241,10 +236,16 @@ export class AcpReplyStreamContext {
   /** Reset message-level state on step/tool boundaries so a later step's real notice still fails the turn. */
   breakMessage(turn: string): void {
     this.turns.delete(turn)
+    const prefix = `${turn}\0`
+    for (const key of this.turns.keys()) {
+      if (key.startsWith(prefix)) {
+        this.turns.delete(key)
+      }
+    }
   }
 
   end(turn: string): void {
-    this.turns.delete(turn)
+    this.breakMessage(turn)
   }
 
   dispose(): void {

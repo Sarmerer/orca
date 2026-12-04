@@ -74,6 +74,7 @@ export function readJournalDomainQueuePauseContext(
     head?: SqliteRow
     clearMembers?: ReadonlySet<string>
     resolveUsageLimit?: (turnItemId: string) => boolean | undefined
+    onFailedTurnItemId?: (turnItemId: string | null) => void
   }
 ): QueuePauseContext {
   const prefix = [target.sessionId, target.epoch] as const
@@ -94,13 +95,18 @@ export function readJournalDomainQueuePauseContext(
     latestPersonAcceptedSequence
   }
   const { failedAt, turnItemId } = readJournalDomainQueueFailure(db, target)
-  const failedAtUsageLimit =
+  const unresolvedFailedTurnId =
     failedQueueTurnSequence(failedAt, marks.resumedSequence) && turnItemId !== null
+      ? turnItemId
+      : null
+  snapshot?.onFailedTurnItemId?.(unresolvedFailedTurnId)
+  const failedAtUsageLimit =
+    unresolvedFailedTurnId !== null
       ? snapshot?.resolveUsageLimit
-        ? snapshot.resolveUsageLimit(turnItemId)
+        ? snapshot.resolveUsageLimit(unresolvedFailedTurnId)
         : readJournalSqlTurnUsageLimit(
             new JournalSqlStatusContext(new JournalSqlScope(db, target.sessionId, target.epoch)),
-            turnItemId
+            unresolvedFailedTurnId
           ) !== null
       : undefined
   return createQueuePauseContext(

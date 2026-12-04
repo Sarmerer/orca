@@ -20,6 +20,7 @@ import { JournalSqlScope } from './journal-sql-scope'
 import { JournalSqlStatusContext } from './journal-sql-status-context'
 import { readJournalSqlTurnUsageLimit } from './journal-sql-status-cuts'
 import {
+  createQueuePauseContext,
   queuePauseHoldingInContext,
   type QueuePauseContext
 } from './queued-messages/queued-message-pause'
@@ -110,6 +111,7 @@ export function nextJournalDomainQueueCard(
     }
     let context: QueuePauseContext | undefined
     let contextHasUsageLimit = false
+    let pageFailedTurnId: string | null = null
     for (const row of rows) {
       if (automatic && row.edit_held) {
         return { kind: 'selected', card: null }
@@ -124,7 +126,7 @@ export function nextJournalDomainQueueCard(
         continue
       }
       const mail = orchestrationMailNotice(card.body.from)
-      if (!context || (mail && !contextHasUsageLimit)) {
+      if (!context) {
         contextHasUsageLimit = Boolean(mail)
         context = readJournalDomainQueuePauseContext(
           db,
@@ -140,9 +142,21 @@ export function nextJournalDomainQueueCard(
                   )
                 }
               : {}),
+            onFailedTurnItemId: (turnId) => {
+              pageFailedTurnId = turnId
+            },
             resolveUsageLimit: mail ? resolveCachedUsageLimit : () => undefined
           }
         )
+      } else if (mail && !contextHasUsageLimit) {
+        // Reuse the page's already-read pause state instead of re-querying SQLite on mixed person+mail pages.
+        contextHasUsageLimit = true
+        if (pageFailedTurnId !== null) {
+          context = createQueuePauseContext(
+            { ...context, failedAtUsageLimit: resolveCachedUsageLimit(pageFailedTurnId) },
+            context.clearMembers
+          )
+        }
       }
       if (queuePauseHoldingInContext(context, card)) {
         continue

@@ -97,18 +97,14 @@ function createPreflightGuard(isLive: () => boolean) {
   const controller = new AbortController()
   const { promise: aborted, reject } = Promise.withResolvers<never>()
   aborted.catch(() => {})
-  controller.signal.addEventListener(
-    'abort',
-    () => reject(new RestartContinuationSupersededError()),
-    {
-      once: true
-    }
-  )
-  const check = () => {
-    if (!controller.signal.aborted && !isLive()) {
-      controller.abort(new RestartContinuationSupersededError())
+  const abort = () => {
+    if (!controller.signal.aborted) {
+      const reason = new RestartContinuationSupersededError()
+      controller.abort(reason)
+      reject(reason)
     }
   }
+  const check = () => (!isLive() ? abort() : undefined)
   const race = <T>(pending: Promise<T>): Promise<T> => {
     pending.catch(() => {})
     check()
@@ -116,7 +112,7 @@ function createPreflightGuard(isLive: () => boolean) {
       ? Promise.reject(new RestartContinuationSupersededError())
       : Promise.race([pending, aborted])
   }
-  return { signal: controller.signal, check, race }
+  return { signal: controller.signal, abort, check, race }
 }
 
 /** Runs at most one automatic continuation for a Dispatch; coalesces concurrent retries for the same turn. */
@@ -286,6 +282,7 @@ async function attemptAutoContinue(
           }
           assertLiveDispatchAndFence()
         } finally {
+          guard.abort()
           stopObserving()
           stopDispatch()
         }
