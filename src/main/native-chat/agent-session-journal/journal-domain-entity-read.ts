@@ -13,7 +13,7 @@ import type { JournalLatestStop } from './context-epochs/journal-stop-turn-end'
 import { providerTimelineKeyPart } from '../agent-session-timeline/provider-timeline-identity'
 import { readJournalStoredItem } from './journal-stored-output-rows'
 import { boundedStoredJson, boundedStoredJsonSql } from './journal-stored-json-bounds'
-import { readJournalDomainWaitingQueueBounds } from './journal-domain-queue-revision'
+import { readJournalDomainWaitingCardCount } from './journal-domain-queue-revision'
 
 export type JournalDomainEntityRead = Extract<
   JournalSqlPointRead['operation'],
@@ -121,7 +121,6 @@ export function readJournalDomainEntity(
       const sequence = Number(head.last_sequence)
       const historyOrigin: JournalHistoryOrigin | null =
         head.history_origin_json === null ? null : JSON.parse(String(head.history_origin_json))
-      const waiting = readJournalDomainWaitingQueueBounds(db, scope.sessionId, scope.epoch)
       return {
         kind: 'metadata',
         cursor: {
@@ -132,9 +131,7 @@ export function readJournalDomainEntity(
         oldestSequence: Number(head.retained_sequence),
         highestFence: Number(head.highest_fence),
         queueRevision: `${scope.epoch}:${Number(head.queue_revision)}`,
-        queueWaitingCount: waiting.count,
-        queueFirstWaitingPosition: waiting.firstPosition,
-        ...(waiting.waitingIds !== undefined ? { queueWaitingIds: waiting.waitingIds } : {}),
+        queueWaitingCount: readJournalDomainWaitingCardCount(db, scope.sessionId, scope.epoch),
         lastActivityAt: Number(head.last_activity_at),
         historyOrigin
       }

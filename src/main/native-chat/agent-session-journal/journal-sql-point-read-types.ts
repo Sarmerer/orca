@@ -142,8 +142,6 @@ export type JournalSqlPointReadResult =
       highestFence: number
       queueRevision: string
       queueWaitingCount: number
-      queueFirstWaitingPosition: number | null
-      queueWaitingIds?: readonly string[]
       lastActivityAt: number
       historyOrigin: JournalReducerState['historyOrigin']
     }

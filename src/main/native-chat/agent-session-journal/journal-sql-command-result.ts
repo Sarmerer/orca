@@ -8,8 +8,8 @@ import type { JournalWriterCommand } from './journal-writer-command'
 import type { JournalWriterCommit, JournalWriterPublication } from './journal-writer-changes'
 import { applyJournalWriterEffect, type JournalWriterCoordinate } from './journal-writer-effects'
 import {
-  readJournalDomainQueueRevision,
-  readJournalDomainWaitingQueueBounds
+  finishJournalDomainWaitingCardCount,
+  readJournalDomainQueueRevision
 } from './journal-domain-queue-revision'
 
 export function finishJournalSqlCommand(
@@ -73,13 +73,20 @@ export function finishJournalSqlCommand(
     referencedUploads: claims.referencedUploads
   }
   const queue = readJournalDomainQueueRevision(db, command.target.sessionId)
-  const waitingBounds =
+  const queueWaitingCount =
     command.operation.kind === 'send-admission' && result.cards.length === 0
       ? command.facts?.noWaitingCards
-        ? { count: 0, firstPosition: null, waitingIds: [] as readonly string[] }
+        ? 0
         : undefined
       : commandMayChangeWaitingCards(command.operation.kind, result.cards.length)
-        ? readJournalDomainWaitingQueueBounds(db, command.target.sessionId, queue.epoch)
+        ? finishJournalDomainWaitingCardCount(
+            db,
+            command.target.sessionId,
+            queue,
+            command.operation.kind,
+            result.cards,
+            result.placements
+          )
         : undefined
   return {
     cursor,
@@ -89,15 +96,7 @@ export function finishJournalSqlCommand(
         (position) => position.epoch === queue.epoch && position.seq === queue.revision
       ),
     queueRevision: `${queue.epoch}:${queue.revision}`,
-    ...(waitingBounds !== undefined
-      ? {
-          queueWaitingCount: waitingBounds.count,
-          queueFirstWaitingPosition: waitingBounds.firstPosition,
-          ...(waitingBounds.waitingIds !== undefined
-            ? { queueWaitingIds: waitingBounds.waitingIds }
-            : {})
-        }
-      : {}),
+    ...(queueWaitingCount !== undefined ? { queueWaitingCount } : {}),
     keys: [],
     inputKeys: [],
     items: [

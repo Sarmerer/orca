@@ -79,29 +79,17 @@ export class SqlJournalQueuedMessages {
   mailOwed: ((source: AgentMessageSource) => QueuedMessageOwed) | undefined
   readonly editLeases: SqlQueuedMessageEditLeases
   private revisionKey: string
-  private waitingState:
-    | { count: number; firstPosition?: number | null; ids?: readonly string[] }
-    | undefined
+  private waitingCardCount: number | undefined
 
   constructor(
     private readonly port: JournalSqlQueuePort,
     private readonly reopenFloor: () => AgentJournalCursor | null,
     private readonly now: () => number,
     revision: string,
-    waiting?: {
-      queueWaitingCount?: number
-      queueFirstWaitingPosition?: number | null
-      queueWaitingIds?: readonly string[]
-    }
+    waitingCount?: number
   ) {
     this.revisionKey = revision
-    if (waiting?.queueWaitingCount !== undefined) {
-      this.adoptWaitingCount(
-        waiting.queueWaitingCount,
-        waiting.queueFirstWaitingPosition,
-        waiting.queueWaitingIds
-      )
-    }
+    this.waitingCardCount = waitingCount
     this.editLeases = new SqlQueuedMessageEditLeases(port.edit, now)
   }
 
@@ -155,46 +143,22 @@ export class SqlJournalQueuedMessages {
     this.revisionKey = revision
   }
 
-  waitingCount = (): number | undefined => this.waitingState?.count
-  firstWaitingPosition = (): number | null | undefined => this.waitingState?.firstPosition
-  waitingFacts = (
-    operation: { kind: 'send-admission'; input: { submissionTag?: string } } | { kind: string }
-  ) =>
-    operation.kind !== 'send-admission'
-      ? {}
-      : this.waitingState?.count === 0
-        ? { noWaitingCards: true as const }
-        : !('input' in operation) || operation.input.submissionTag === undefined
-          ? {}
-          : {
-              ...(this.waitingState?.firstPosition != null
-                ? { firstWaitingPosition: this.waitingState.firstPosition }
-                : {}),
-              ...(this.waitingState?.ids !== undefined
-                ? { waitingCardIds: this.waitingState.ids }
-                : {})
-            }
-  adoptWaitingCount = (
-    count: number,
-    firstPosition?: number | null,
-    ids?: readonly string[]
-  ): void => {
-    this.waitingState = {
-      count,
-      firstPosition: count === 0 ? null : firstPosition,
-      ids: count === 0 ? [] : ids
-    }
+  waitingCount = (): number | undefined => this.waitingCardCount
+  emptyWaitingFact = (kind: string) =>
+    kind === 'send-admission' && this.waitingCardCount === 0
+      ? { noWaitingCards: true as const }
+      : {}
+  adoptWaitingCount = (count: number): void => {
+    this.waitingCardCount = count
   }
   invalidateWaitingCount = (): void => {
-    this.waitingState = undefined
+    this.waitingCardCount = undefined
   }
 
   adoptCommit(
     commit: {
       queueRevision?: string
       queueWaitingCount?: number
-      queueFirstWaitingPosition?: number | null
-      queueWaitingIds?: readonly string[]
       publication?: { editDeadline?: number | null }
     },
     operationKind: string
@@ -203,11 +167,7 @@ export class SqlJournalQueuedMessages {
       this.revisionKey = commit.queueRevision
     }
     if (commit.queueWaitingCount !== undefined) {
-      this.adoptWaitingCount(
-        commit.queueWaitingCount,
-        commit.queueFirstWaitingPosition,
-        commit.queueWaitingIds
-      )
+      this.waitingCardCount = commit.queueWaitingCount
     }
     if (commit.publication?.editDeadline !== undefined) {
       this.editLeases.adoptDeadline(commit.publication.editDeadline)

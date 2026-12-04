@@ -48,9 +48,7 @@ type JournalDomainQueueSelection = {
   knownNonUsageLimitTurnItemId?: string
   /** Skip returned cards via journal_queue_waiting when the caller checks live edit holds separately. */
   waitingOnly?: boolean
-  /** Earliest cached waiting card position, letting upgraded v2 journals seek past returned prefixes. */
-  minWaitingPosition?: number
-  /** Complete ordered waiting card IDs, resolving waiting cards via PK without scanning returned gaps. */
+  /** Complete ordered waiting card IDs from writer-local upgraded v2 cache, resolving waiting cards via PK without scanning returned gaps. */
   waitingCardIds?: readonly string[]
 }
 
@@ -112,24 +110,14 @@ export function nextJournalDomainQueueCard(
               `${selectCardSql}
       WHERE card.session_id=? AND card.epoch=?
         AND card.state IN ('waiting','returned')${selection.waitingOnly ? " AND card.state='waiting'" : ''}
-        ${
-          after
-            ? 'AND (card.position,card.message_id)>(?,?)'
-            : selection.minWaitingPosition !== undefined
-              ? 'AND card.position>=?'
-              : ''
-        }
+        ${after ? 'AND (card.position,card.message_id)>(?,?)' : ''}
       ORDER BY card.position,card.message_id LIMIT ${pageLimit}`
             )
             .all(
               selection.now,
               target.sessionId,
               target.epoch,
-              ...(after
-                ? [after.position, after.messageId]
-                : selection.minWaitingPosition !== undefined
-                  ? [selection.minWaitingPosition]
-                  : [])
+              ...(after ? [after.position, after.messageId] : [])
             )
     if (rows.length === 0) {
       if (waitingId !== undefined) {

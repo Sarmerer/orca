@@ -9,6 +9,7 @@ import { hasJournalLiveEditHold } from './journal-domain-edit-leases'
 import { journalDomainNewestTurn } from './journal-domain-input-populations'
 import { nextJournalDomainQueueCard } from './journal-domain-submission-consume'
 import { journalDomainSubmission } from './journal-domain-status-inputs'
+import { readUpgradedWaitingCardIds } from './journal-domain-queue-revision'
 import { readJournalDomainUserStopInForce } from './journal-domain-queue-reads'
 import type { JournalSqlScope } from './journal-sql-scope'
 import type { JournalWriterHostFacts } from './journal-writer-host-facts'
@@ -229,10 +230,7 @@ export function evaluateTaggedContinuationAdmission(
       owesSend(submission: AgentJournalSubmission): boolean
     }
   },
-  facts: Pick<
-    JournalWriterHostFacts,
-    'reopenFloor' | 'mail' | 'noWaitingCards' | 'firstWaitingPosition' | 'waitingCardIds'
-  > & {
+  facts: Pick<JournalWriterHostFacts, 'reopenFloor' | 'mail' | 'noWaitingCards'> & {
     send: {
       continuingUnadmitted: readonly string[]
       finalizing: readonly string[]
@@ -253,6 +251,7 @@ export function evaluateTaggedContinuationAdmission(
   let selectedCard: { position: number; messageId: string } | undefined
   let queueBlocksWithoutWaking = false
   if (!facts.noWaitingCards) {
+    const waitingCardIds = readUpgradedWaitingCardIds(db, scope.sessionId, scope.epoch)
     const next = nextJournalDomainQueueCard(db, scope, {
       reopenFloor: facts.reopenFloor ?? null,
       now: savedAt,
@@ -260,10 +259,7 @@ export function evaluateTaggedContinuationAdmission(
       steer: false,
       mail: facts.mail,
       waitingOnly: true,
-      ...(facts.firstWaitingPosition !== undefined
-        ? { minWaitingPosition: facts.firstWaitingPosition }
-        : {}),
-      ...(facts.waitingCardIds !== undefined ? { waitingCardIds: facts.waitingCardIds } : {}),
+      ...(waitingCardIds !== undefined ? { waitingCardIds } : {}),
       ...(input.knownNonUsageLimitTurnItemId !== undefined
         ? { knownNonUsageLimitTurnItemId: input.knownNonUsageLimitTurnItemId }
         : {})

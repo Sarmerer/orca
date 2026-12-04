@@ -8,11 +8,13 @@ import { agentSessionRecordFixture } from '../testing/agent-session-record-test-
 import { deleteJournalDomainChatRowsPage } from './journal-domain-import-discard'
 import { journalDomainInputEligibility } from './journal-domain-input-eligibility'
 import { pruneJournalDomainRetiredPage } from './journal-domain-maintenance'
-import { readJournalDomainWaitingQueueBounds } from './journal-domain-queue-revision'
+import {
+  finishJournalDomainWaitingCardCount,
+  readJournalDomainQueueRevision
+} from './journal-domain-queue-revision'
 import { readJournalDomainUserStopInForce } from './journal-domain-queue-reads'
 import { nextJournalDomainQueueCard } from './journal-domain-submission-consume'
 import { readJournalSqlInput } from './journal-sql-input-reads'
-import { SqlJournalQueuedMessages } from './journal-sql-queued-messages'
 import { applyJournalSqlSendAdmission } from './journal-sql-send-admission'
 import { JournalSqlScope } from './journal-sql-scope'
 
@@ -541,13 +543,7 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     // Only the bounded turn-boundary rows are inspected; all 200 recovered unknown rows ('NOT_VALID_JSON') are skipped.
     expect(eligScope.work.rows).toBeLessThanOrEqual(3)
 
-    const admitTagged = (
-      clientMessageId: string,
-      noWaitingCards = true,
-      firstWaitingPosition?: number,
-      fence = 1,
-      waitingCardIds?: readonly string[]
-    ) => {
+    const admitTagged = (clientMessageId: string, noWaitingCards = true, fence = 1) => {
       database.exec('BEGIN')
       try {
         return applyJournalSqlSendAdmission(
@@ -586,8 +582,6 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
                 providerHandle: null
               },
               ...(noWaitingCards ? { noWaitingCards: true as const } : {}),
-              ...(firstWaitingPosition !== undefined ? { firstWaitingPosition } : {}),
-              ...(waitingCardIds !== undefined ? { waitingCardIds } : {}),
               send: {
                 handle: 'owner-1',
                 record: {
@@ -754,7 +748,7 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
         JSON.stringify(body)
       )
       expect(
-        admitTagged('1700000003006-0123456789abcdef0123456789abcdef', true, undefined, 2).value
+        admitTagged('1700000003006-0123456789abcdef0123456789abcdef', true, 2).value
       ).toMatchObject(refused('continuationSuperseded'))
       realPrepare('DELETE FROM journal_submission_attempts WHERE message_id=?').run(id)
     }
@@ -785,55 +779,47 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       insertTailWait.run(SESSION, EPOCH, `wait-tail-${i}`, 2000 + i, 'NOT_VALID_JSON')
     }
     insertLease.run(SESSION, EPOCH, 'edit-late', 'ret-after', 1_800_000_000_000)
-    const bounds = readJournalDomainWaitingQueueBounds(database, SESSION, EPOCH)
-    expect([bounds.count, bounds.firstPosition, bounds.waitingIds.length]).toEqual([65, 1001, 65])
-    expect(bounds.waitingIds.slice(0, 2)).toEqual(['wait-tail', 'wait-tail-2'])
-    const stubPort = {
-      read: async () => ({ kind: 'list' as const, cards: [] }),
-      write: async () => null,
-      edit: async () => ({ result: null, changed: false, nextDeadline: null })
-    }
-    const seeded = {
-      queueWaitingCount: bounds.count,
-      queueFirstWaitingPosition: bounds.firstPosition,
-      queueWaitingIds: bounds.waitingIds
-    }
-    const qCache = new SqlJournalQueuedMessages(
-      stubPort,
-      () => null,
-      () => 0,
-      'e:0',
-      seeded
-    )
-    expect(qCache.waitingFacts({ kind: 'steps' })).toEqual({})
-    expect(qCache.waitingFacts({ kind: 'send-admission', input: {} })).toEqual({})
-    const taggedFacts = qCache.waitingFacts({
-      kind: 'send-admission',
-      input: { submissionTag: 't' }
-    })
-    expect(taggedFacts).toEqual({ firstWaitingPosition: 1001, waitingCardIds: bounds.waitingIds })
-    const admitWithBounds = (id: string) =>
-      admitTagged(id, false, bounds.firstPosition!, 1, bounds.waitingIds).value
+    const rev = readJournalDomainQueueRevision(database, SESSION)
+    expect(finishJournalDomainWaitingCardCount(database, SESSION, rev, 'open', [])).toBe(65)
+    // Ordinary queue-update materializes 0 waiting IDs (0 SQLite scans on upgraded v2; scalar COUNT(*) on fresh).
     preparedSql.length = 0
-    expect(admitWithBounds('1700000003004-0123456789abcdef0123456789abcdef')).toMatchObject(
-      refused('claimConflicted')
-    )
+    expect(
+      finishJournalDomainWaitingCardCount(database, SESSION, rev, 'queue-update', [
+        { messageId: 'wait-tail', position: 1001, state: 'waiting' }
+      ])
+    ).toBe(65)
+    expect(preparedSql.filter((sql) => sql.includes('SELECT message_id'))).toEqual([])
+    if (upgradedV2) {
+      expect(preparedSql).toEqual([])
+    }
+    preparedSql.length = 0
+    expect(
+      admitTagged('1700000003004-0123456789abcdef0123456789abcdef', false).value
+    ).toMatchObject(refused('claimConflicted'))
     expect(preparedSql.filter((sql) => sql.includes('COUNT(*)'))).toEqual([])
-    const pkQueries = preparedSql.filter((sql) => sql.includes("AND card.state='waiting'"))
-    expect(pkQueries).toHaveLength(2)
-    expect(pkQueries[0]).toContain('AND card.message_id=?')
-    const pkPlan = realPrepare(`EXPLAIN QUERY PLAN ${pkQueries[0]!}`)
-      .all(1_700_000_000_000, SESSION, EPOCH, 'wait-tail')
-      .map((r) => String(r.detail))
-      .join(' | ')
-    expect(pkPlan).toContain(
-      'sqlite_autoindex_journal_queue_cards_1 (session_id=? AND epoch=? AND message_id=?)'
-    )
+    const waitingQueries = preparedSql.filter((sql) => sql.includes("AND card.state='waiting'"))
+    expect(waitingQueries).toHaveLength(2)
+    if (upgradedV2) {
+      expect(waitingQueries[0]).toContain('AND card.message_id=?')
+      const pkPlan = realPrepare(`EXPLAIN QUERY PLAN ${waitingQueries[0]!}`)
+        .all(1_700_000_000_000, SESSION, EPOCH, 'wait-tail')
+        .map((r) => String(r.detail))
+        .join(' | ')
+      expect(pkPlan).toContain(
+        'sqlite_autoindex_journal_queue_cards_1 (session_id=? AND epoch=? AND message_id=?)'
+      )
+    } else {
+      const idxPlan = realPrepare(`EXPLAIN QUERY PLAN ${waitingQueries[0]!}`)
+        .all(1_700_000_000_000, SESSION, EPOCH)
+        .map((r) => String(r.detail))
+        .join(' | ')
+      expect(idxPlan).toContain('USING INDEX journal_queue_waiting')
+    }
     clearLeases()
     preparedSql.length = 0
-    expect(admitWithBounds('1700000003007-0123456789abcdef0123456789abcdef')).toMatchObject(
-      refused('continuationSuperseded')
-    )
+    expect(
+      admitTagged('1700000003007-0123456789abcdef0123456789abcdef', false).value
+    ).toMatchObject(refused('continuationSuperseded'))
     expect(preparedSql.filter((sql) => sql.includes("AND card.state='waiting'"))).toHaveLength(2)
     // Lazy card decoding: with 64 waiting cards and an edit lease on card 1, automatic selection decodes 0 card bodies.
     realPrepare('DELETE FROM journal_queue_cards WHERE session_id=? AND epoch=?').run(
