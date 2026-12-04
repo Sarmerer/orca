@@ -31,6 +31,7 @@ import type { NativeChatHarnessSwitchControl } from '../structured/use-native-ch
 import {
   catalogUnread,
   useSessionListChoice,
+  usePaneLatch,
   usePaneSearchQuery,
   useHarnessSwitcherOpening
 } from './native-chat-harness-switcher-opening'
@@ -114,7 +115,11 @@ function HarnessSwitcherBody({
     : null
   const showingLiveActive = currentPaneAgent === harnessSwitch.activeAgent
   // Why kept for the open: a list that swaps when the catalog lands would drop what the user typed.
-  const openedOnSession = useSessionListChoice(currentPaneAgent, Boolean(pending), paneEntry)
+  const openedOnSession = useSessionListChoice(
+    currentPaneAgent,
+    Boolean(pending) || Boolean(cliUpdate),
+    paneEntry
+  )
   // The live chat lists its session's own models while the launch catalog is unread, empty or needs a CLI update.
   const liveFromSession =
     showingLiveActive &&
@@ -135,8 +140,8 @@ function HarnessSwitcherBody({
   const opening = useHarnessSwitcherOpening(
     !showingLiveActive && (Boolean(pending) || catalogUnread(paneEntry))
   )
-  // A slash command's option takes the live pane's focus as it opens, not its search.
-  const [requestedAtOpen] = useState(Boolean(focusOptionId))
+  // A slash command's option takes the first pane's focus as it opens; a later pane's search takes it.
+  const requestedAtOpen = usePaneLatch(currentPaneAgent, Boolean(focusOptionId))
   const inlineOptions = options.filter(isInlineHarnessOptionRow)
   const extraOptions = options.filter((row) => !isInlineHarnessOptionRow(row))
   const orderedInlineOptions = [
@@ -314,7 +319,7 @@ function HarnessSwitcherBody({
           entry={paneEntry}
           draftScope={draftScope}
           staged={stagedHarnessSwitchOptions(paneEntry.agent, harnessSwitch)}
-          autoFocusSearch={!(requestedAtOpen && showingLiveActive)}
+          autoFocusSearch={!requestedAtOpen}
           live={showingLiveActive ? liveModelPane : undefined}
           frame={frame}
           search={search}

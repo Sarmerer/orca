@@ -158,30 +158,31 @@ export function searchAgentPickerModels(
   if (!tokens(query).length) {
     return []
   }
-  // Other agents' model matches keep their slots; named agents share the rest evenly (one each in turn).
-  const namedEntries = filterAgentPickerEntries(entries, query).filter(
-    (entry) => entry.surfaces.length
-  )
-  // A named agent's plain model rows come from its own list, so they take no reserved slot.
-  const namedAgents = new Set(namedEntries.map((entry) => entry.agent))
-  const setups = searchAgentPickerSetups(
-    entries.filter((entry) => !namedAgents.has(entry.agent)),
-    query,
-    Math.min(24, limit)
-  )
-  const namedLimit = limit - setups.length
-  const lists = namedEntries.map((entry) => {
-    const models: AgentPickerModel[] = []
-    for (const model of pickerModels(entry)) {
-      if (models.length >= namedLimit) {
-        break
+  // Model matches keep up to 24 slots; named agents share the rest evenly (one each in turn).
+  const lists = filterAgentPickerEntries(entries, query)
+    .filter((entry) => entry.surfaces.length)
+    .map((entry) => {
+      const models: AgentPickerModel[] = []
+      for (const model of pickerModels(entry)) {
+        if (models.length >= limit) {
+          break
+        }
+        if (!model.hidden) {
+          models.push(model)
+        }
       }
-      if (!model.hidden) {
-        models.push(model)
-      }
-    }
-    return { entry, models, taken: 0 }
-  })
+      return { entry, models, taken: 0 }
+    })
+  const key = (agent: string, model: string) => `${agent}\u0000${model}`
+  const candidates = searchAgentPickerSetups(entries, query, limit)
+  // A plain match a named agent lists would repeat its row, so only the rest reserve slots.
+  const listable = new Set(
+    lists.flatMap(({ entry, models }) => models.map((model) => key(entry.agent, model.id)))
+  )
+  const extra = (setup: AgentPickerSetup) =>
+    setup.choices.options?.effort !== undefined ||
+    !listable.has(key(setup.entry.agent, setup.model.id))
+  const namedLimit = limit - Math.min(24, candidates.filter(extra).length)
   let total = 0
   while (total < namedLimit && lists.some((list) => list.taken < list.models.length)) {
     for (const list of lists) {
@@ -196,5 +197,11 @@ export function searchAgentPickerModels(
       .slice(0, taken)
       .map((model) => ({ entry, model, choices: { model: model.id }, label: model.label }))
   )
-  return [...named, ...setups]
+  const listed = new Set(named.map(({ entry, model }) => key(entry.agent, model.id)))
+  const setups = candidates.filter(
+    (setup) =>
+      setup.choices.options?.effort !== undefined ||
+      !listed.has(key(setup.entry.agent, setup.model.id))
+  )
+  return [...named, ...setups.slice(0, Math.min(24, limit - named.length))]
 }

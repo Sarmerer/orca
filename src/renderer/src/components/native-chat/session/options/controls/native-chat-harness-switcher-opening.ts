@@ -65,7 +65,8 @@ export function catalogUnread(entry: AgentPickerEntry | null): boolean {
 
 /**
  * Whether the live chat opens on its session's own models: its catalog isn't usable yet (agents
- * loading, models unread, built-in stand-ins, or none). Kept for the open so typed search survives.
+ * loading or a CLI update running, models unread, built-in stand-ins, or none). Kept for the open so
+ * typed search survives.
  */
 export function opensOnSessionList(pending: boolean, entry: AgentPickerEntry | null): boolean {
   return (
@@ -126,6 +127,16 @@ export function useHarnessSwitcherOpening(loading: boolean): HarnessSwitcherOpen
     return 'ready'
   }
   return elapsed === 'start' ? 'hidden' : 'loading'
+}
+
+/** A value set as the picker opens that holds only while its first pane stays shown. */
+export function usePaneLatch(pane: string | null, atOpen: boolean): boolean {
+  const [latch, setLatch] = useState({ pane, on: atOpen })
+  if (latch.on && latch.pane !== pane) {
+    setLatch({ pane, on: false })
+    return false
+  }
+  return latch.on
 }
 
 /** The search query shared by a pane's input and the rail; a pane change clears it with the input. */

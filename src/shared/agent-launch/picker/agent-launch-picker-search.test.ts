@@ -58,7 +58,9 @@ it('bounds a named agent search however wide its catalog', () => {
   // A wide catalog builds only the rows it shows.
   vi.mocked(resolveAgentChoiceLayers).mockClear()
   expect(searchAgentPickerModels([entry(2000)], 'model')).toHaveLength(24)
-  expect(vi.mocked(resolveAgentChoiceLayers).mock.calls.length).toBeLessThanOrEqual(24)
+  expect(vi.mocked(resolveAgentChoiceLayers).mock.calls.length).toBeLessThanOrEqual(
+    AGENT_PICKER_SEARCH_LIMIT
+  )
   // Two named agents share the rows, so the narrow one isn't crowded out.
   const both = searchAgentPickerModels([entry(2000), entry(5, 'opencode')], 'wide')
   expect(both.filter((row) => row.entry.agent === 'opencode')).toHaveLength(5)
@@ -93,6 +95,23 @@ it('bounds a named agent search however wide its catalog', () => {
     }
   }
   expect(searchAgentPickerModels([coders], 'code')).toHaveLength(AGENT_PICKER_SEARCH_LIMIT)
+  // A match past a named agent's capped list still shows.
+  const special: AgentPickerEntry = {
+    ...coders,
+    catalog: {
+      origin: 'probe',
+      fetchedAt: 1,
+      models: [...Array.from({ length: 60 }, (_, i) => `llama-${i}`), 'code-special'].map((id) => ({
+        id,
+        label: id,
+        isDefault: false,
+        efforts: []
+      }))
+    }
+  }
+  expect(
+    searchAgentPickerModels([special], 'code').some((row) => row.model.id === 'code-special')
+  ).toBe(true)
   expect(
     searchAgentPickerModels([entry(2000), byModel], 'wide').some(
       (row) => row.model.label === 'Wide special'

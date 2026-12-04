@@ -15,6 +15,7 @@ import { isFastServiceTier } from '../../../../shared/agent-session/options/mode
 import { nativeChatSessionChoiceShortLabel } from '../../../../shared/native-chat/input/session-options/native-chat-session-option-labels'
 import { sayNativeChatSessionOptionTranslated as say } from '../native-chat/session/options/controls/native-chat-session-option-labels-text'
 import { useMemo, useSyncExternalStore } from 'react'
+import { useUiLanguageRevision } from '@/i18n/use-ui-language-revision'
 import {
   agentPickerEntryOptions,
   agentPickerModels
@@ -36,7 +37,12 @@ export function useAgentLaunchSetupState(
   ...args: Parameters<typeof agentLaunchSetupState>
 ): ReturnType<typeof agentLaunchSetupState> {
   const [entry, draft, disabled] = args
-  return useMemo(() => agentLaunchSetupState(entry, draft, disabled), [entry, draft, disabled])
+  // Its labels are translated, so a language change refreshes it too.
+  const language = useUiLanguageRevision()
+  return useMemo(
+    () => ({ language, state: agentLaunchSetupState(entry, draft, disabled) }),
+    [language, entry, draft, disabled]
+  ).state
 }
 
 export function agentLaunchSetupState(

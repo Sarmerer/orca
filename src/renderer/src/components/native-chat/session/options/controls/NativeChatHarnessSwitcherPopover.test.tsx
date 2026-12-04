@@ -82,8 +82,10 @@ function Harness({
   accept = true,
   pickerRequest,
   lateOptions = NO_OPTIONS,
-  working = false
+  working = false,
+  cliUpdate
 }: {
+  cliUpdate?: SessionOptionsSurface['cliUpdate']
   /** A working chat stages a pick of another agent for the next message instead of switching. */
   working?: boolean
   pickerRequest?: { id: string; consume: () => void }
@@ -107,6 +109,7 @@ function Harness({
   const [pick, setPick] = useState(picked)
   const snapshot = [...state.snapshot, ...lateOptions]
   const surface: SessionOptionsSurface = {
+    ...(cliUpdate ? { cliUpdate } : {}),
     getSnapshot: () => snapshot,
     subscribe: () => () => {},
     setOption: setOption ?? (async () => ({ ok: true, snapshot: state.snapshot })),
@@ -557,4 +560,31 @@ it("keeps a requested option's focus when the pane's search mounts after it", as
     )
   })
   expect(document.activeElement?.closest('[data-option-id="effort"]')).toBeTruthy()
+})
+
+it('keeps the session list and its search when a running CLI update finishes', () => {
+  const update: SessionOptionsSurface['cliUpdate'] = {
+    agent: 'claude',
+    models: [],
+    runnable: true,
+    phase: 'running',
+    start: noop,
+    openFailure: noop
+  }
+  const view = render(<Harness onCommitRows={noop} cliUpdate={update} />)
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'opus' } })
+  view.rerender(<Harness onCommitRows={noop} />)
+  expect(screen.getByRole<HTMLInputElement>('combobox').value).toBe('opus')
+})
+
+it("gives the live pane's search focus after Cancel on a slash-opened picker", async () => {
+  const request = { id: 'effort', consume: noop }
+  render(<Harness onCommitRows={noop} pickerRequest={request} working />)
+  await act(async () => {
+    fireEvent.click(screen.getByRole('tab', { name: 'Codex' }))
+  })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  })
+  expect(document.activeElement?.matches('[cmdk-input]')).toBe(true)
 })
