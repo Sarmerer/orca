@@ -271,6 +271,48 @@ describe('Antigravity failed-turn row for a Google API error', () => {
     expect(turnEnd).toMatchObject({ type: 'turn.end', outcome: 'success' })
   })
 
+  it('keeps chunk-split quoted warnings inside code fences or inline prose as successful text', () => {
+    const runChunks = (chunks: readonly string[]) => {
+      const lane = new AcpTimelineTranslator({
+        sessionId: 'root',
+        dialect: ANTIGRAVITY_ACP_DIALECT,
+        agentName: 'Antigravity'
+      })
+      lane.openPrompt('prompt-1', 1)
+      const events = chunks.flatMap((text, idx) =>
+        lane.notification(
+          'session/update',
+          {
+            sessionId: 'root',
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } }
+          },
+          idx + 2
+        )
+      )
+      const endEvents = lane.promptResult('prompt-1', { stopReason: 'end_turn' }, chunks.length + 2)
+      return {
+        rows: events.filter((e) => e.type === 'item.update' && e.body.kind === 'status'),
+        text: events.flatMap((e) => (e.type === 'text.delta' ? [e.text] : [])).join(''),
+        turnEnd: endEvents.find((e) => e.type === 'turn.end')
+      }
+    }
+    const warning = '⚠ NOT_FOUND (code 404): Requested entity was not found.'
+    for (const chunks of [
+      ['```\n', warning, '\n```'],
+      ['```text', `\n${warning}`, '\n```'],
+      ['The server returned ', warning, ' yesterday.'],
+      ['> ', warning]
+    ]) {
+      const res = runChunks(chunks)
+      expect(res.rows).toEqual([])
+      expect(res.text).toBe(chunks.join(''))
+      expect(res.turnEnd).toMatchObject({ type: 'turn.end', outcome: 'success' })
+    }
+    const afterClosedFence = runChunks(['```\nfoo\n```', `\n${warning}\n`])
+    expect(afterClosedFence.rows).toHaveLength(1)
+    expect(afterClosedFence.turnEnd).toMatchObject({ type: 'turn.end', outcome: 'failure' })
+  })
+
   it('keeps retry notices as warning rows that still settle as success after recovery', () => {
     const lane = new AcpTimelineTranslator({
       sessionId: 'root',

@@ -8,6 +8,7 @@ import {
 } from '../../agent-session-journal/journal-sql-work-answer'
 import type { JournalSqlWorkResult } from '../../agent-session-journal/journal-work-read'
 import type { JournalDomainHistoryWork } from '../../agent-session-journal/journal-domain-history-page'
+import type { ReadWorkSqlOptions } from './structured-agent-session-status-reader'
 import type { SqlAgentSessionJournal } from '../../agent-session-journal/journal-sql-store'
 import type {
   JournalWorkAuthority,
@@ -139,10 +140,11 @@ export class StructuredAgentSessionJournalProjections {
   async readWorkSql(
     journal: SqlAgentSessionJournal,
     capture: () => CapturedWork | null,
-    signal?: AbortSignal
+    options?: AbortSignal | ReadWorkSqlOptions
   ) {
-    for (;;) {
-      signal?.throwIfAborted()
+    const opts = options && 'aborted' in options ? { signal: options } : options
+    for (let attempts = 1; ; attempts += 1) {
+      opts?.signal?.throwIfAborted()
       const captured = capture()
       if (!captured) {
         this.byJournal.delete(journal)
@@ -155,9 +157,9 @@ export class StructuredAgentSessionJournalProjections {
       const authority = copyJournalCurrentWorkAuthority(captured.authority)
       const result = await journal.reads.work(
         { authority, operation: { kind: 'state' } },
-        signal ? { signal } : undefined
+        opts?.signal ? { signal: opts.signal } : undefined
       )
-      signal?.throwIfAborted()
+      opts?.signal?.throwIfAborted()
       const recaptured = capture()
       if (!recaptured) {
         this.byJournal.delete(journal)
@@ -167,6 +169,12 @@ export class StructuredAgentSessionJournalProjections {
         recaptured.contextId !== captured.contextId ||
         !journalSqlWorkAnswerIsCurrent(journal, () => recaptured.authority, authority, result)
       ) {
+        if (
+          opts?.shouldRetry?.() === false ||
+          (opts?.maxAttempts && attempts >= opts.maxAttempts)
+        ) {
+          return null
+        }
         continue
       }
       this.remember(journal, recaptured, result, captured.contextId)
@@ -302,12 +310,11 @@ export class StructuredAgentSessionJournalProjections {
       work: result.work
     }
     const stop = authority.stop
-    const savedStop = stop && { sequence: stop.sequence, event: stop.event }
     this.byJournal.set(journal, {
       kind: 'full',
       projection,
       physicalCursor: result.physicalCursor,
-      savedStop
+      savedStop: stop && { sequence: stop.sequence, event: stop.event }
     })
     observed?.(projection)
     return projection

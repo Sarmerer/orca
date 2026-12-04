@@ -10,6 +10,12 @@ import {
 } from './structured-agent-session-status-journal-projection'
 import { CorruptJournalReads } from './corrupt-journal-reads'
 
+export type ReadWorkSqlOptions = {
+  signal?: AbortSignal
+  shouldRetry?: () => boolean
+  maxAttempts?: number
+}
+
 type Observed = (projection: StructuredAgentSessionJournalProjection) => void
 
 /** Rows and current work from one reader snapshot, validated against live authority once; null
@@ -112,10 +118,14 @@ export function createStructuredAgentSessionStatusReader(
     )
   }
 
-  const work = async (sessionId: string, journal: SqlAgentSessionJournal, signal?: AbortSignal) =>
+  const work = async (
+    sessionId: string,
+    journal: SqlAgentSessionJournal,
+    options?: AbortSignal | ReadWorkSqlOptions
+  ) =>
     observedWork(
       journal,
-      await projections.readWorkSql(journal, capture(sessionId, journal), signal)
+      await projections.readWorkSql(journal, capture(sessionId, journal), options)
     )
 
   const workFrame: StructuredAgentSessionWorkFrameReader = async (sessionId, journal, rows) => {

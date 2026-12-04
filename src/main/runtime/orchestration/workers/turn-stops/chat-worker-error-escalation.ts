@@ -186,14 +186,15 @@ export async function escalateChatWorkerError(
         ? (await restart.runLiveness(request.sessionId).catch(() => 'unverifiable')) === 'exited'
         : false
     for (const { dispatch, from } of targets) {
-      const dispatchCurrent = () => {
+      const dispatchOpen = () => {
         const current = db.getDispatchContextById(dispatch.id)
         return (
           (current?.status === 'pending' || current?.status === 'dispatched') &&
-          current.assignee_handle === dispatch.assignee_handle &&
-          !movedOnSince(db, dispatch.id, seen.get(dispatch.id))
+          current.assignee_handle === dispatch.assignee_handle
         )
       }
+      const dispatchCurrent = () =>
+        dispatchOpen() && !movedOnSince(db, dispatch.id, seen.get(dispatch.id))
       // The journal read awaited: the Dispatch may have settled, or the worker moved on.
       if (!dispatchCurrent()) {
         continue
@@ -233,6 +234,7 @@ export async function escalateChatWorkerError(
           dispatchId: dispatch.id,
           request,
           isDispatchCurrent: () => dispatchCurrent() && !db.isWorkerStopRequested(dispatch.id),
+          isDispatchOpen: () => dispatchOpen() && !db.isWorkerStopRequested(dispatch.id),
           recordContinued: () =>
             sendWorkerReport(
               db,

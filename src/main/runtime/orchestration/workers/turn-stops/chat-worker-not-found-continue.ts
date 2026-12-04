@@ -108,9 +108,11 @@ export async function runAntigravityNotFoundContinue(input: {
   dispatchId: string
   request: Pick<StructuredAgentSessionRequestFailure, 'sessionId' | 'id'>
   isDispatchCurrent: () => boolean
+  isDispatchOpen?: () => boolean
   recordContinued: () => boolean
 }): Promise<AntigravityNotFoundContinueOutcome> {
   const { db, dispatchId, request, isDispatchCurrent, recordContinued } = input
+  const isDispatchOpen = input.isDispatchOpen ?? isDispatchCurrent
   const prior = readAutoContinuedRequestId(db, dispatchId)
   if (prior !== null) {
     return prior === request.id ? 'already-continued-this-turn' : 'budget-spent'
@@ -129,7 +131,14 @@ export async function runAntigravityNotFoundContinue(input: {
       return after === request.id ? 'already-continued-this-turn' : 'budget-spent'
     }
   }
-  const promise = attemptAutoContinue(db, dispatchId, request, isDispatchCurrent, recordContinued)
+  const promise = attemptAutoContinue({
+    db,
+    dispatchId,
+    request,
+    isDispatchCurrent,
+    isDispatchOpen,
+    recordContinued
+  })
   inFlightByDispatch.set(dispatchId, { requestId: request.id, promise })
   try {
     return await promise
@@ -140,13 +149,15 @@ export async function runAntigravityNotFoundContinue(input: {
   }
 }
 
-async function attemptAutoContinue(
-  db: OrchestrationDb,
-  dispatchId: string,
-  request: Pick<StructuredAgentSessionRequestFailure, 'sessionId' | 'id'>,
-  isDispatchCurrent: () => boolean,
+async function attemptAutoContinue(input: {
+  db: OrchestrationDb
+  dispatchId: string
+  request: Pick<StructuredAgentSessionRequestFailure, 'sessionId' | 'id'>
+  isDispatchCurrent: () => boolean
+  isDispatchOpen: () => boolean
   recordContinued: () => boolean
-): Promise<AntigravityNotFoundContinueOutcome> {
+}): Promise<AntigravityNotFoundContinueOutcome> {
+  const { db, dispatchId, request, isDispatchCurrent, isDispatchOpen, recordContinued } = input
   const prior = readAutoContinuedRequestId(db, dispatchId)
   if (prior !== null) {
     return prior === request.id ? 'already-continued-this-turn' : 'budget-spent'
@@ -174,21 +185,22 @@ async function attemptAutoContinue(
     expectedRuntimeFence,
     body: CONTINUE_BODY
   })
+  const isLiveChat = () =>
+    Boolean(host.deps.store.getRecord(sessionId)) &&
+    isUsageLimitChatOpen(host.deps.store, sessionId) &&
+    isDispatchCurrent()
   const assertLiveDispatchAndFence = () => {
-    const latestRecord = host.deps.store.getRecord(sessionId)
-    if (
-      !latestRecord ||
-      !isUsageLimitChatOpen(host.deps.store, sessionId) ||
-      !isDispatchCurrent()
-    ) {
+    const latest = host.deps.store.getRecord(sessionId)
+    if (!latest || !isUsageLimitChatOpen(host.deps.store, sessionId) || !isDispatchCurrent()) {
       throw new RestartContinuationSupersededError()
     }
-    if (latestRecord.lease.runtimeFence !== expectedRuntimeFence) {
+    if (latest.lease.runtimeFence !== expectedRuntimeFence) {
       throw new FenceChangedError()
     }
   }
+  // Our own continuation turns the worker Working before send() resolves, so notice checks stay on dispatchOpen.
   const notifyContinued = (): boolean =>
-    isDispatchCurrent() && (recordContinued() || (isDispatchCurrent() && recordContinued()))
+    isDispatchOpen() && (recordContinued() || (isDispatchOpen() && recordContinued()))
   try {
     const result = await host.send(AUTO_CONTINUE_CALLER, {
       ...mutation,
@@ -197,12 +209,7 @@ async function attemptAutoContinue(
       // Re-checked inside the journal admission write, right before commit, after any host context reads.
       admitting: assertLiveDispatchAndFence,
       beforeRun: async (journal) => {
-        const currentRecord = host.deps.store.getRecord(sessionId)
-        if (
-          !currentRecord ||
-          !isUsageLimitChatOpen(host.deps.store, sessionId) ||
-          !isDispatchCurrent()
-        ) {
+        if (!isLiveChat()) {
           throw new RestartContinuationSupersededError()
         }
         const reported = readAutoContinuedRequestId(db, dispatchId)
@@ -225,31 +232,48 @@ async function attemptAutoContinue(
             ? new AlreadyContinuedThisTurnError()
             : new ContinuationBudgetSpentError()
         }
+        const workAbort = new AbortController()
+        const abortIfObsolete = () => {
+          if (!workAbort.signal.aborted && !isLiveChat()) {
+            workAbort.abort(new RestartContinuationSupersededError())
+          }
+        }
+        const stopObserving = host.observeJournalPublications(sessionId, abortIfObsolete)
+        const readWork = () =>
+          host
+            .currentWork(sessionId, {
+              signal: workAbort.signal,
+              shouldRetry: () => (abortIfObsolete(), !workAbort.signal.aborted),
+              maxAttempts: 2
+            })
+            .catch((err) => {
+              if (workAbort.signal.aborted) {
+                throw new RestartContinuationSupersededError()
+              }
+              throw err
+            })
         const [work, failedTurn, newest, running, pending, userStop] = await Promise.all([
-          host.currentWork(sessionId),
+          readWork(),
           journal.reads.item(request.id),
           journal.reads.newestTurn(),
           journal.reads.runningTurn(),
           journal.reads.pendingSubmissions(),
           journal.queuedMessages.userStopInForce()
-        ])
+        ]).finally(stopObserving)
         const turn = failedTurn ? readAgentJournalTurn(failedTurn.body) : null
-        if (
+        const superseded =
+          workAbort.signal.aborted ||
           !work ||
           work.working() ||
           work.owesAnySend() ||
           work.hasActionablePrompt() ||
           !failedTurn ||
-          !turn ||
-          turn.state !== 'completed' ||
+          turn?.state !== 'completed' ||
           turn.outcome !== 'failure' ||
           newest?.turnId !== turn.turnId ||
           running !== null ||
           pending.length > 0
-        ) {
-          throw new RestartContinuationSupersededError()
-        }
-        if (userStop !== null && !(await sentSinceStop(journal, userStop))) {
+        if (superseded || (userStop !== null && !(await sentSinceStop(journal, userStop)))) {
           throw new RestartContinuationSupersededError()
         }
         const { answer: sentAfter } = await journal.reads.input({
@@ -268,14 +292,13 @@ async function attemptAutoContinue(
     if ('queued' in result.value) {
       return 'superseded'
     }
-    if (isDispatchCurrent() && !notifyContinued()) {
+    if (isDispatchOpen() && !notifyContinued()) {
       console.warn('[orchestration] antigravity worker auto-continue notice failed', dispatchId)
     }
     return 'continued'
   } catch (error) {
     if (error instanceof AlreadyContinuedThisTurnError) {
-      // A prior attempt admitted this turn's continue but its notice may not have persisted yet.
-      if (isDispatchCurrent() && !notifyContinued()) {
+      if (isDispatchOpen() && !notifyContinued()) {
         console.warn(
           '[orchestration] antigravity worker auto-continue notice retry failed',
           dispatchId
@@ -286,13 +309,12 @@ async function attemptAutoContinue(
     if (error instanceof ContinuationBudgetSpentError) {
       return 'budget-spent'
     }
-    if (error instanceof FenceChangedError) {
-      return 'refused'
-    }
     if (error instanceof RestartContinuationSupersededError) {
       return 'superseded'
     }
-    console.warn('[orchestration] antigravity worker auto-continue failed', sessionId, error)
+    if (!(error instanceof FenceChangedError)) {
+      console.warn('[orchestration] antigravity worker auto-continue failed', sessionId, error)
+    }
     return 'refused'
   }
 }

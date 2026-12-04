@@ -2,6 +2,7 @@ import { afterEach, expect, it } from 'vitest'
 import Database from '../../sqlite/sync-database'
 import { migrateJournalDomainSchema } from './database/journal-domain-migrations'
 import { JOURNAL_DOMAIN_SCHEMA_001 } from './database/journal-domain-schema-001'
+import { readJournalDomainUserStopInForce } from './journal-domain-queue-reads'
 import { readJournalSqlInput } from './journal-sql-input-reads'
 import { JournalSqlScope } from './journal-sql-scope'
 
@@ -257,4 +258,74 @@ it('writes zero tag rows for ordinary client sends and coordinator mail, and avo
       tag: 'abcdef0123456789'
     })
   ).toEqual({ kind: 'submission-with-tag', messageId: contId })
+})
+
+it('reads userStopInForce without scanning failed-turn journal_items on fresh and upgraded v2 schemas', () => {
+  for (const upgradedV2 of [false, true]) {
+    db?.close()
+    const database = new Database(':memory:')
+    db = database
+    if (upgradedV2) {
+      database.exec(JOURNAL_DOMAIN_SCHEMA_001)
+      database.pragma('user_version = 2')
+    }
+    migrateJournalDomainSchema(database)
+    database
+      .prepare(
+        `INSERT INTO journal_chat_state(session_id, workspace_id, epoch, last_sequence)
+         VALUES (?, 'ws-1', ?, 1100)`
+      )
+      .run(SESSION, EPOCH)
+    // Seed an unresolved failed turn with 1,000 linked rows.
+    database.exec('BEGIN')
+    try {
+      database
+        .prepare(
+          `INSERT INTO journal_items(
+            session_id, epoch, item_id, ordinal, revision, sequence, sequence_index, owner_fence,
+            hidden, root, kind, turn_id, turn_item_id, queue_failed_outcome, queue_failed_at, payload_json
+          ) VALUES (?, ?, 'turn-failed', 0, 1, 1, 0, 1, 0, 1, 'turn', 'turn-failed', 'turn-failed', 1, 1, '{}')`
+        )
+        .run(SESSION, EPOCH)
+      const insertRow = database.prepare(
+        `INSERT INTO journal_items(
+          session_id, epoch, item_id, ordinal, revision, sequence, sequence_index, owner_fence,
+          hidden, root, kind, turn_item_id, payload_json
+        ) VALUES (?, ?, ?, ?, 1, ?, 0, 1, 0, 1, 'status', 'turn-failed', '{"body":{"tone":"info"}}')`
+      )
+      for (let i = 1; i <= 1_000; i++) {
+        insertRow.run(SESSION, EPOCH, `row-${i}`, i, i + 1)
+      }
+      database.exec('COMMIT')
+    } catch (error) {
+      database.exec('ROLLBACK')
+      throw error
+    }
+
+    const preparedSql: string[] = []
+    const realPrepare: typeof database.prepare = database.prepare.bind(database)
+    database.prepare = (...args) => {
+      preparedSql.push(args[0])
+      return realPrepare(...args)
+    }
+
+    const target = { sessionId: SESSION, epoch: EPOCH }
+    expect(readJournalDomainUserStopInForce(database, target)).toBeNull()
+
+    // Manual stop holds until a coordinator resume or later personal accepted turn lifts it.
+    const manualStop = { sequence: 1050, event: { reason: 'user-stop', at: 1_700_000_000_000 } }
+    realPrepare(
+      `UPDATE journal_chat_state SET queue_latest_stop_json=?, queue_manual_stop_json=? WHERE session_id=? AND epoch=?`
+    ).run(JSON.stringify(manualStop), JSON.stringify(manualStop), SESSION, EPOCH)
+    expect(readJournalDomainUserStopInForce(database, target)).toEqual(manualStop)
+
+    // Coordinator resume lifts the manual stop.
+    realPrepare(
+      `UPDATE journal_chat_state SET queue_resumed_sequence=1060 WHERE session_id=? AND epoch=?`
+    ).run(SESSION, EPOCH)
+    expect(readJournalDomainUserStopInForce(database, target)).toBeNull()
+
+    expect(preparedSql.some((sql) => sql.includes('journal_items'))).toBe(false)
+    expect(preparedSql.some((sql) => sql.includes('usage_limit'))).toBe(false)
+  }
 })
