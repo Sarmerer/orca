@@ -8,6 +8,7 @@ import { agentSessionRecordFixture } from '../testing/agent-session-record-test-
 import { deleteJournalDomainChatRowsPage } from './journal-domain-import-discard'
 import { journalDomainInputEligibility } from './journal-domain-input-eligibility'
 import { pruneJournalDomainRetiredPage } from './journal-domain-maintenance'
+import { readJournalDomainWaitingQueueBounds } from './journal-domain-queue-revision'
 import { readJournalDomainUserStopInForce } from './journal-domain-queue-reads'
 import { nextJournalDomainQueueCard } from './journal-domain-submission-consume'
 import { readJournalSqlInput } from './journal-sql-input-reads'
@@ -539,7 +540,12 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     // Only the bounded turn-boundary rows are inspected; all 200 recovered unknown rows ('NOT_VALID_JSON') are skipped.
     expect(eligScope.work.rows).toBeLessThanOrEqual(3)
 
-    const admitTagged = (clientMessageId: string, noWaitingCards = true) => {
+    const admitTagged = (
+      clientMessageId: string,
+      noWaitingCards = true,
+      firstWaitingPosition?: number,
+      fence = 1
+    ) => {
       database.exec('BEGIN')
       try {
         return applyJournalSqlSendAdmission(
@@ -561,7 +567,7 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
                   blocks: [{ type: 'text', text: 'continue' }]
                 },
                 payloadFingerprint: FINGERPRINT,
-                fence: 1,
+                fence,
                 handoverRecorded: true,
                 origin: 'host',
                 options: {},
@@ -578,17 +584,14 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
                 providerHandle: null
               },
               ...(noWaitingCards ? { noWaitingCards: true as const } : {}),
+              ...(firstWaitingPosition !== undefined ? { firstWaitingPosition } : {}),
               send: {
                 handle: 'owner-1',
                 record: {
-                  currentFence: 1,
-                  ownerObservation: {
-                    claimStatus: 'live',
-                    handoffStage: null,
-                    unreconciled: false
-                  }
+                  currentFence: fence,
+                  ownerObservation: { claimStatus: 'live', handoffStage: null, unreconciled: false }
                 },
-                child: { fence: 1 },
+                child: { fence },
                 operationalRevision: 1,
                 openedThrough: { epoch: EPOCH, sequence: 0 },
                 handingOver: [],
@@ -727,6 +730,43 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       .join(' | ')
     expect(recoveryPlan).toContain('USING INDEX journal_submission_recovery')
     expect(recoveryPlan).not.toContain('TEMP B-TREE')
+    // Out-of-order fence upgrade: an earlier-ordinal live-fence pending or unknown row behind a higher-ordinal older-fence unknown still supersedes.
+    const insertFenceRow = realPrepare(
+      `INSERT INTO journal_submission_attempts(
+        session_id, epoch, message_id, attempt_sequence, attempt_index, current, item_id,
+        ordinal, submitted_at, fingerprint, dispatch_state, dispatch_fence, admitted_personal, recovered, payload_json
+      ) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, 'fp', ?, ?, 0, 0, ?)`
+    )
+    for (const state of ['pending', 'unknown'] as const) {
+      insertFenceRow.run(
+        SESSION,
+        EPOCH,
+        `ho-${state}`,
+        1,
+        `orca:ho-${state}`,
+        1,
+        1_700_000_000_001,
+        state,
+        2,
+        JSON.stringify({
+          clientMessageId: `ho-${state}`,
+          itemId: `orca:ho-${state}`,
+          payloadFingerprint: 'fp',
+          fence: 2,
+          origin: 'client',
+          submittedAt: 1_700_000_000_001,
+          dispatchState: state,
+          handedOverAt: 1_700_000_000_001
+        })
+      )
+      expect(
+        admitTagged(`1700000003006-0123456789abcdef0123456789abcdef`, true, undefined, 2).value
+      ).toMatchObject({
+        kind: 'refused',
+        refusal: { details: { reason: 'continuationSuperseded' } }
+      })
+      realPrepare('DELETE FROM journal_submission_attempts WHERE message_id=?').run(`ho-${state}`)
+    }
     realPrepare(
       "DELETE FROM journal_submission_attempts WHERE session_id=? AND epoch=? AND message_id LIKE 'unrec-%'"
     ).run(SESSION, EPOCH)
@@ -760,9 +800,12 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       `INSERT INTO journal_edit_leases(session_id, epoch, owner_id, caller_key, edit_id, message_id, card_revision, expires_at)
        VALUES (?, ?, 'owner-1', 'caller-1', 'edit-late', 'ret-after', 1, ?)`
     ).run(SESSION, EPOCH, 1_800_000_000_000)
+    const bounds = readJournalDomainWaitingQueueBounds(database, SESSION, EPOCH)
+    expect(bounds).toEqual({ count: 1, firstPosition: 1001 })
     preparedSql.length = 0
     expect(
-      admitTagged('1700000003004-0123456789abcdef0123456789abcdef', false).value
+      admitTagged('1700000003004-0123456789abcdef0123456789abcdef', false, bounds.firstPosition!)
+        .value
     ).toMatchObject({
       kind: 'refused',
       refusal: { details: { reason: 'continuationSuperseded' } }
@@ -770,13 +813,15 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     expect(preparedSql.filter((sql) => sql.includes('COUNT(*)'))).toEqual([])
     const waitingQueries = preparedSql.filter((sql) => sql.includes("card.state='waiting'"))
     expect(waitingQueries).toHaveLength(1)
+    expect(waitingQueries[0]).toContain('AND card.position>=?')
     const waitingPlan = realPrepare(`EXPLAIN QUERY PLAN ${waitingQueries[0]!}`)
-      .all(1_700_000_000_000, SESSION, EPOCH)
+      .all(1_700_000_000_000, SESSION, EPOCH, bounds.firstPosition!)
       .map((r) => String(r.detail))
       .join(' | ')
     expect(waitingPlan).toContain(
       upgradedV2 ? 'USING INDEX journal_queue_order' : 'USING INDEX journal_queue_waiting'
     )
+    expect(waitingPlan).toContain('position>?')
     realPrepare('DELETE FROM journal_edit_leases WHERE session_id=? AND epoch=?').run(
       SESSION,
       EPOCH

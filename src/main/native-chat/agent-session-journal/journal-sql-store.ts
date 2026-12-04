@@ -98,7 +98,7 @@ export class SqlAgentSessionJournal extends SqlJournalAppends {
       this.reopenFloor,
       now,
       opened.queueRevision ?? `${target.epoch}:0`,
-      opened.queueWaitingCount
+      opened
     )
     // The open operation returns its physical position before ordinary recovery.
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the open command returns the physical cursor captured before recovery.
@@ -175,7 +175,7 @@ export class SqlAgentSessionJournal extends SqlJournalAppends {
         openedThrough: this.openedThrough,
         goals: this.goalAttachments.snapshot(),
         ...this.queuedMessages.facts(),
-        ...(this.queuedMessages.waitingCount() === 0 ? { noWaitingCards: true as const } : {}),
+        ...this.queuedMessages.waitingFacts(),
         ...settled(this.stopMarks.fact()),
         ...preparation.facts
       }

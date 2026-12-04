@@ -111,7 +111,7 @@ export const taggedContinuationConflictRefusal = () => ({
   )
 })
 
-/** Checks live-fence owed sends via journal_submission_recovery without scanning settled sends or decoding legacy fences. */
+/** Checks live-fence owed sends with exactness under fence upgrades and O(1) skips over settled/legacy history. */
 export function hasJournalTaggedContinuationWork(
   db: Database.Database,
   scope: JournalSqlScope,
@@ -120,40 +120,94 @@ export function hasJournalTaggedContinuationWork(
     liveFence: number | null
     owesSend(submission: AgentJournalSubmission): boolean
   },
-  send: { continuingUnadmitted: readonly string[]; finalizing: readonly string[] }
+  send: {
+    continuingUnadmitted: readonly string[]
+    finalizing: readonly string[]
+    handingOver?: readonly string[]
+    child?: { heldSends?: readonly string[] } | null
+  }
 ): boolean {
   if (work.activeTurnId() !== null) {
     return true
   }
-  const hasExplicit = (ids: readonly string[]) =>
-    ids.some((id) => {
-      const sub = journalDomainSubmission(scope, id)
-      return sub !== undefined && work.owesSend(sub)
-    })
+  const hasExplicit = (ids: readonly string[] | undefined) =>
+    Boolean(
+      ids?.some((id) => {
+        const sub = journalDomainSubmission(scope, id)
+        return sub !== undefined && work.owesSend(sub)
+      })
+    )
   if (hasExplicit(send.continuingUnadmitted) || hasExplicit(send.finalizing)) {
     return true
   }
   if (work.liveFence === null) {
     return false
   }
-  const stmt = db.prepare(
-    `SELECT dispatch_fence, payload_json FROM journal_submission_attempts
-     INDEXED BY journal_submission_recovery
-     WHERE session_id=? AND epoch=? AND current=1
-       AND (dispatch_state='pending' OR (dispatch_state='unknown' AND recovered=0))
-     ORDER BY ordinal DESC, message_id DESC`
-  )
-  // Runtime fences are monotonic with admission ordinal; stop at the first older-fence row (O(1) over legacy unknowns).
-  for (const row of stmt.iterate(...scope.prefix)) {
-    if (Number(row.dispatch_fence) < work.liveFence) {
-      return false
-    }
-    const sub = scope.decode<AgentJournalSubmission>(row.payload_json)
-    if (sub !== undefined && work.owesSend(sub)) {
-      return true
-    }
+  const owesDecoded = (payloadJson: unknown) => {
+    const sub = scope.decode<AgentJournalSubmission>(payloadJson)
+    return sub !== undefined && work.owesSend(sub)
   }
-  return false
+  const pendingRows = db
+    .prepare(
+      `SELECT payload_json FROM journal_submission_attempts
+       INDEXED BY journal_submission_sending
+       WHERE session_id=? AND epoch=? AND current=1
+         AND dispatch_state='pending' AND (queued=1 OR dispatch_fence>=?)`
+    )
+    .all(...scope.prefix, work.liveFence)
+  if (pendingRows.some((row) => owesDecoded(row.payload_json))) {
+    return true
+  }
+  // When live child evidence lists held sends, no other non-pending row can satisfy work.owesSend.
+  if (send.child?.heldSends !== undefined) {
+    return hasExplicit(send.child.heldSends) || hasExplicit(send.handingOver)
+  }
+  // Intersect recovery unknowns with dispatch_fence >= liveFence in lockstep: exact and O(min(|recovery|, |liveFence|)).
+  const recoveryIter = db
+    .prepare(
+      `SELECT dispatch_state, dispatch_fence, payload_json FROM journal_submission_attempts
+       INDEXED BY journal_submission_recovery
+       WHERE session_id=? AND epoch=? AND current=1
+         AND (dispatch_state='pending' OR (dispatch_state='unknown' AND recovered=0))
+       ORDER BY ordinal DESC, message_id DESC`
+    )
+    .iterate(...scope.prefix)
+  const fenceIter = db
+    .prepare(
+      `SELECT dispatch_state, recovered, payload_json FROM journal_submission_attempts
+       INDEXED BY journal_submission_latest_fence
+       WHERE session_id=? AND epoch=? AND current=1 AND dispatch_fence>=?`
+    )
+    .iterate(...scope.prefix, work.liveFence)
+  try {
+    for (;;) {
+      const rec = recoveryIter.next()
+      if (rec.done) {
+        return false
+      }
+      if (
+        rec.value.dispatch_state === 'unknown' &&
+        Number(rec.value.dispatch_fence) >= work.liveFence &&
+        owesDecoded(rec.value.payload_json)
+      ) {
+        return true
+      }
+      const fence = fenceIter.next()
+      if (fence.done) {
+        return false
+      }
+      if (
+        fence.value.dispatch_state === 'unknown' &&
+        Number(fence.value.recovered) === 0 &&
+        owesDecoded(fence.value.payload_json)
+      ) {
+        return true
+      }
+    }
+  } finally {
+    recoveryIter.return?.()
+    fenceIter.return?.()
+  }
 }
 
 export function evaluateTaggedContinuationAdmission(
@@ -175,8 +229,16 @@ export function evaluateTaggedContinuationAdmission(
       owesSend(submission: AgentJournalSubmission): boolean
     }
   },
-  facts: Pick<JournalWriterHostFacts, 'reopenFloor' | 'mail' | 'noWaitingCards'> & {
-    send: { continuingUnadmitted: readonly string[]; finalizing: readonly string[] }
+  facts: Pick<
+    JournalWriterHostFacts,
+    'reopenFloor' | 'mail' | 'noWaitingCards' | 'firstWaitingPosition'
+  > & {
+    send: {
+      continuingUnadmitted: readonly string[]
+      finalizing: readonly string[]
+      handingOver?: readonly string[]
+      child?: { heldSends?: readonly string[] } | null
+    }
   }
 ) {
   if (
@@ -198,6 +260,9 @@ export function evaluateTaggedContinuationAdmission(
       steer: false,
       mail: facts.mail,
       waitingOnly: true,
+      ...(facts.firstWaitingPosition !== undefined
+        ? { minWaitingPosition: facts.firstWaitingPosition }
+        : {}),
       ...(input.knownNonUsageLimitTurnItemId !== undefined
         ? { knownNonUsageLimitTurnItemId: input.knownNonUsageLimitTurnItemId }
         : {})

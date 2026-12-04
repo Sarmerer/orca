@@ -270,9 +270,10 @@ export class JournalSqlDatabase {
       if (head.kind !== 'metadata') {
         throw new Error('journal reader returned no opening head')
       }
-      const { cursor, queueRevision, queueWaitingCount, physicalCursor: value } = head
+      const { cursor, queueRevision, queueWaitingCount, queueFirstWaitingPosition } = head
+      const open = { cursor, queueRevision, queueWaitingCount, queueFirstWaitingPosition }
       const empty = { inputChanged: false, items: [], keys: [], inputKeys: [], effects: [] }
-      return { target, commit: { cursor, queueRevision, queueWaitingCount, value, ...empty } }
+      return { target, commit: { ...open, value: head.physicalCursor, ...empty } }
     })
   }
 

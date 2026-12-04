@@ -79,17 +79,19 @@ export class SqlJournalQueuedMessages {
   mailOwed: ((source: AgentMessageSource) => QueuedMessageOwed) | undefined
   readonly editLeases: SqlQueuedMessageEditLeases
   private revisionKey: string
-  private waitingCardCount: number | undefined
+  private waitingState: { count: number; firstPosition?: number | null } | undefined
 
   constructor(
     private readonly port: JournalSqlQueuePort,
     private readonly reopenFloor: () => AgentJournalCursor | null,
     private readonly now: () => number,
     revision: string,
-    waitingCount?: number
+    waiting?: { queueWaitingCount?: number; queueFirstWaitingPosition?: number | null }
   ) {
     this.revisionKey = revision
-    this.waitingCardCount = waitingCount
+    if (waiting?.queueWaitingCount !== undefined) {
+      this.adoptWaitingCount(waiting.queueWaitingCount, waiting.queueFirstWaitingPosition)
+    }
     this.editLeases = new SqlQueuedMessageEditLeases(port.edit, now)
   }
 
@@ -143,18 +145,26 @@ export class SqlJournalQueuedMessages {
     this.revisionKey = revision
   }
 
-  waitingCount = (): number | undefined => this.waitingCardCount
-  adoptWaitingCount = (count: number): void => {
-    this.waitingCardCount = count
+  waitingCount = (): number | undefined => this.waitingState?.count
+  firstWaitingPosition = (): number | null | undefined => this.waitingState?.firstPosition
+  waitingFacts = () =>
+    this.waitingState?.count === 0
+      ? { noWaitingCards: true as const }
+      : this.waitingState?.firstPosition != null
+        ? { firstWaitingPosition: this.waitingState.firstPosition }
+        : {}
+  adoptWaitingCount = (count: number, firstPosition?: number | null): void => {
+    this.waitingState = { count, firstPosition: count === 0 ? null : firstPosition }
   }
   invalidateWaitingCount = (): void => {
-    this.waitingCardCount = undefined
+    this.waitingState = undefined
   }
 
   adoptCommit(
     commit: {
       queueRevision?: string
       queueWaitingCount?: number
+      queueFirstWaitingPosition?: number | null
       publication?: { editDeadline?: number | null }
     },
     operationKind: string
@@ -163,7 +173,7 @@ export class SqlJournalQueuedMessages {
       this.revisionKey = commit.queueRevision
     }
     if (commit.queueWaitingCount !== undefined) {
-      this.waitingCardCount = commit.queueWaitingCount
+      this.adoptWaitingCount(commit.queueWaitingCount, commit.queueFirstWaitingPosition)
     }
     if (commit.publication?.editDeadline !== undefined) {
       this.editLeases.adoptDeadline(commit.publication.editDeadline)

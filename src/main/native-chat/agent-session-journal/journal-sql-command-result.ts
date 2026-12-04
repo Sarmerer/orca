@@ -9,7 +9,7 @@ import type { JournalWriterCommit, JournalWriterPublication } from './journal-wr
 import { applyJournalWriterEffect, type JournalWriterCoordinate } from './journal-writer-effects'
 import {
   readJournalDomainQueueRevision,
-  readJournalDomainWaitingCardCount
+  readJournalDomainWaitingQueueBounds
 } from './journal-domain-queue-revision'
 
 export function finishJournalSqlCommand(
@@ -73,13 +73,13 @@ export function finishJournalSqlCommand(
     referencedUploads: claims.referencedUploads
   }
   const queue = readJournalDomainQueueRevision(db, command.target.sessionId)
-  const queueWaitingCount =
+  const waitingBounds =
     command.operation.kind === 'send-admission' && result.cards.length === 0
       ? command.facts?.noWaitingCards
-        ? 0
+        ? { count: 0, firstPosition: null }
         : undefined
       : commandMayChangeWaitingCards(command.operation.kind, result.cards.length)
-        ? readJournalDomainWaitingCardCount(db, command.target.sessionId, queue.epoch)
+        ? readJournalDomainWaitingQueueBounds(db, command.target.sessionId, queue.epoch)
         : undefined
   return {
     cursor,
@@ -89,7 +89,12 @@ export function finishJournalSqlCommand(
         (position) => position.epoch === queue.epoch && position.seq === queue.revision
       ),
     queueRevision: `${queue.epoch}:${queue.revision}`,
-    ...(queueWaitingCount !== undefined ? { queueWaitingCount } : {}),
+    ...(waitingBounds !== undefined
+      ? {
+          queueWaitingCount: waitingBounds.count,
+          queueFirstWaitingPosition: waitingBounds.firstPosition
+        }
+      : {}),
     keys: [],
     inputKeys: [],
     items: [

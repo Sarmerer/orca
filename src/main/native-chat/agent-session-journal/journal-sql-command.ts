@@ -2,7 +2,7 @@ import { runJournalSqlCommand } from './journal-sql-command-dispatch'
 import type { JournalForkStages } from './journal-fork-stages'
 import { journalForkStageHeld } from './journal-fork-stage-state'
 import { beginJournalRequestEvents } from './journal-writer-request-events'
-import { readJournalDomainWaitingCardCount } from './journal-domain-queue-revision'
+import { readJournalDomainWaitingQueueBounds } from './journal-domain-queue-revision'
 import type Database from '../../sqlite/sync-database'
 
 import type { JournalWriterCommand } from './journal-writer-command'
@@ -33,16 +33,22 @@ export class JournalSqlCommand {
         command = this.forks.install(command, installation)
       }
       const result = await runJournalSqlCommand(this.db, this.stateDirectory, command, now)
+      const forkBounds =
+        installation && result.queueWaitingCount === undefined
+          ? readJournalDomainWaitingQueueBounds(
+              this.db,
+              command.target.sessionId,
+              command.target.epoch
+            )
+          : undefined
       const commit = installation
         ? {
             ...result,
-            queueWaitingCount:
-              result.queueWaitingCount ??
-              readJournalDomainWaitingCardCount(
-                this.db,
-                command.target.sessionId,
-                command.target.epoch
-              ),
+            queueWaitingCount: result.queueWaitingCount ?? forkBounds!.count,
+            queueFirstWaitingPosition:
+              result.queueWaitingCount !== undefined
+                ? result.queueFirstWaitingPosition
+                : forkBounds!.firstPosition,
             forkInstalled: {
               epoch: command.target.epoch,
               boundary:

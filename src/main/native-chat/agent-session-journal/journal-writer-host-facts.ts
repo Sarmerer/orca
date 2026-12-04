@@ -39,6 +39,8 @@ export type JournalWriterHostFacts = {
   stopSettle?: JournalStopSettleFact
   /** Serialized store confirmed zero waiting cards in this epoch, so send admission skips queue scans. */
   noWaitingCards?: true
+  /** Earliest waiting card position cached on the serialized store; lets upgraded v2 journals skip returned prefixes. */
+  firstWaitingPosition?: number
 }
 
 export type JournalStopSettleFact = { sequence: number; settle: JournalStopSettle }

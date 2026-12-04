@@ -26,14 +26,46 @@ export function readJournalDomainQueueRevision(db: Database.Database, sessionId:
   }
 }
 
+export type JournalWaitingQueueBounds = {
+  count: number
+  firstPosition: number | null
+}
+
+const waitingIndexByDb = new WeakMap<Database.Database, string>()
+
+function waitingQueueIndex(db: Database.Database): string {
+  let index = waitingIndexByDb.get(db)
+  if (index === undefined) {
+    index = db
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='journal_queue_waiting'")
+      .get()
+      ? 'journal_queue_waiting'
+      : 'journal_queue_order'
+    waitingIndexByDb.set(db, index)
+  }
+  return index
+}
+
+export function readJournalDomainWaitingQueueBounds(
+  db: Database.Database,
+  sessionId: string,
+  epoch: string
+): JournalWaitingQueueBounds {
+  const row = db
+    .prepare(`SELECT COUNT(*) AS count, MIN(position) AS first_position
+      FROM journal_queue_cards INDEXED BY ${waitingQueueIndex(db)}
+      WHERE session_id=? AND epoch=? AND state IN ('waiting','returned') AND state='waiting'`)
+    .get(sessionId, epoch)
+  return {
+    count: Number(row?.count ?? 0),
+    firstPosition: row?.first_position == null ? null : Number(row.first_position)
+  }
+}
+
 export function readJournalDomainWaitingCardCount(
   db: Database.Database,
   sessionId: string,
   epoch: string
 ): number {
-  const row = db
-    .prepare(`SELECT COUNT(*) AS count FROM journal_queue_cards INDEXED BY journal_queue_order
-      WHERE session_id=? AND epoch=? AND state IN ('waiting','returned') AND state='waiting'`)
-    .get(sessionId, epoch)
-  return Number(row?.count ?? 0)
+  return readJournalDomainWaitingQueueBounds(db, sessionId, epoch).count
 }
