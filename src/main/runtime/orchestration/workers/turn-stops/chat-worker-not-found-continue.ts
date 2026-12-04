@@ -14,8 +14,7 @@ import type { ChatRequestError } from './chat-worker-error-words'
 import {
   beginAntigravityNotFoundPreflight,
   createPreflightGuard,
-  isLiveContinueTarget,
-  resolvePriorBudget
+  isLiveContinueTarget
 } from './chat-worker-not-found-preflight-guard'
 export { beginAntigravityNotFoundPreflight }
 import { stopReportId } from './worker-turn-stop-report'
@@ -108,9 +107,8 @@ export async function runAntigravityNotFoundContinue(
   if (!isLiveContinueTarget(input)) {
     return 'superseded'
   }
-  const prior = readAutoContinuedRequestId(db, dispatchId)
-  if (prior !== null) {
-    return resolvePriorBudget(input, prior)
+  if (readAutoContinuedRequestId(db, dispatchId) === request.id) {
+    return 'already-continued-this-turn'
   }
   for (;;) {
     const existing = inFlightByDispatch.get(dispatchId)
@@ -124,9 +122,8 @@ export async function runAntigravityNotFoundContinue(
     if (existing.requestId === request.id) {
       return result === 'continued' ? 'already-continued-this-turn' : result
     }
-    const after = readAutoContinuedRequestId(db, dispatchId)
-    if (after !== null) {
-      return resolvePriorBudget(input, after)
+    if (readAutoContinuedRequestId(db, dispatchId) === request.id) {
+      return 'already-continued-this-turn'
     }
   }
   const promise = attemptAutoContinue(input)
@@ -149,12 +146,12 @@ async function attemptAutoContinue(
     return 'superseded'
   }
   const prior = readAutoContinuedRequestId(db, dispatchId)
-  if (prior !== null) {
-    return resolvePriorBudget(input, prior)
+  if (prior === request.id) {
+    return 'already-continued-this-turn'
   }
   const host = getStructuredAgentSessionHost()
   if (!host) {
-    return 'unavailable'
+    return prior !== null ? 'budget-spent' : 'unavailable'
   }
   const { sessionId } = request
   const record = host.deps.store.getRecord(sessionId)
@@ -207,7 +204,7 @@ async function attemptAutoContinue(
           throw new RestartContinuationSupersededError()
         }
         const reported = readAutoContinuedRequestId(db, dispatchId)
-        if (reported !== null && reported === request.id) {
+        if (reported === request.id) {
           throw new AlreadyContinuedThisTurnError()
         }
         const guard = createPreflightGuard(isLiveChat, signal)
@@ -216,65 +213,56 @@ async function attemptAutoContinue(
         const stopDispatch = db.onDispatchChange(dispatchId, guard.check)
         const stopDbClose = db.onClose(guard.abort)
         try {
-          if (reported !== null) {
-            const stopped = await guard.race(
-              journal.reads.input({ kind: 'user-stop-unresumed' }, readOpts)
-            )
-            if (stopped.answer || !isLiveChat()) {
-              throw new RestartContinuationSupersededError()
-            }
-            throw new ContinuationBudgetSpentError()
-          }
-          // Durable journal check: survives report-write failures or crashes after send admission.
-          const [{ messageId: acceptedBefore }, stopped] = await guard.race(
+          // Run indexed vetoes + durable tag check inside the serialized lane (strictly after any in-flight Chat Stop).
+          const [acceptedBefore, stopped, failedTurn, newest, running, pending] = await guard.race(
             Promise.all([
-              journal.reads.input(
-                { kind: 'submission-with-tag', fingerprint: continueFingerprint, tag: dispatchHex },
-                readOpts
-              ),
-              journal.reads.input({ kind: 'user-stop-unresumed' }, readOpts)
-            ])
-          )
-          if (!isLiveChat()) {
-            throw new RestartContinuationSupersededError()
-          }
-          if (acceptedBefore !== null) {
-            if (acceptedBefore.slice(14, 46) === `${dispatchHex}${turnHex}`) {
-              throw new AlreadyContinuedThisTurnError()
-            }
-            throw stopped.answer
-              ? new RestartContinuationSupersededError()
-              : new ContinuationBudgetSpentError()
-          }
-          if (stopped.answer) {
-            throw new RestartContinuationSupersededError()
-          }
-          // Run indexed vetoes before writer admission (writer re-checks work, prompts, tag, and latest turn atomically).
-          const [failedTurn, newest, running, pending] = await guard.race(
-            Promise.all([
+              reported === null
+                ? journal.reads
+                    .input(
+                      {
+                        kind: 'submission-with-tag',
+                        fingerprint: continueFingerprint,
+                        tag: dispatchHex
+                      },
+                      readOpts
+                    )
+                    .then((res) => res.messageId)
+                : Promise.resolve<string | null>(null),
+              journal.reads.input({ kind: 'user-stop-unresumed' }, readOpts),
               journal.reads.item(request.id, readOpts),
               journal.reads.newestTurn(readOpts),
               journal.reads.runningTurn(readOpts),
               journal.reads.input({ kind: 'has-pending-submission' }, readOpts)
             ])
           )
-          if (guard.signal.aborted) {
+          if (guard.signal.aborted || !isLiveChat()) {
             throw new RestartContinuationSupersededError()
+          }
+          if (
+            acceptedBefore !== null &&
+            acceptedBefore.slice(14, 46) === `${dispatchHex}${turnHex}`
+          ) {
+            throw new AlreadyContinuedThisTurnError()
           }
           const turn = failedTurn ? readAgentJournalTurn(failedTurn.body) : null
           if (
+            stopped.answer ||
             !failedTurn ||
             turn?.state !== 'completed' ||
             turn.outcome !== 'failure' ||
             newest?.turnId !== turn.turnId ||
-            running !== null ||
-            pending.answer ||
             (
               await guard.race(
                 journal.reads.input({ kind: 'sent-after', sequence: failedTurn.sequence }, readOpts)
               )
             ).answer
           ) {
+            throw new RestartContinuationSupersededError()
+          }
+          if (reported !== null || acceptedBefore !== null) {
+            throw new ContinuationBudgetSpentError()
+          }
+          if (running !== null || pending.answer) {
             throw new RestartContinuationSupersededError()
           }
           assertLiveDispatchAndFence()
@@ -287,7 +275,18 @@ async function attemptAutoContinue(
       }
     })
     if (!result.ok) {
-      return result.refusal.details?.reason === 'continuationSuperseded' ? 'superseded' : 'refused'
+      if (result.refusal.details?.reason === 'continuationSuperseded' || !isLiveChat()) {
+        return 'superseded'
+      }
+      if (prior !== null) {
+        const stopped = await (
+          await host.journalReads(sessionId)
+        )
+          .input({ kind: 'user-stop-unresumed' }, { signal: input.preflightSignal })
+          .catch(() => null)
+        return stopped?.answer || !isLiveChat() ? 'superseded' : 'budget-spent'
+      }
+      return 'refused'
     }
     if ('queued' in result.value) {
       return 'superseded'

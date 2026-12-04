@@ -671,6 +671,41 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     realPrepare(
       "DELETE FROM journal_items WHERE session_id=? AND epoch=? AND item_id='prompt-1'"
     ).run(SESSION, EPOCH)
+
+    // With NO pending prompts, a newer completed turn still supersedes BEFORE touching journal_submission_recovery.
+    realPrepare(
+      `INSERT INTO journal_items(
+        session_id, epoch, item_id, ordinal, revision, sequence, sequence_index, owner_fence,
+        hidden, root, kind, turn_marker, turn_id, turn_item_id, payload_json
+      ) VALUES (?, ?, 'turn-newer', 1002, 1, 1002, 0, 1, 0, 1, 'turn', 1, 'turn-newer', 'turn-newer', ?)`
+    ).run(
+      SESSION,
+      EPOCH,
+      JSON.stringify({
+        itemId: 'turn-newer',
+        kind: 'turn',
+        revision: 1,
+        sequence: 1002,
+        sequenceIndex: 0,
+        body: {
+          kind: 'turn',
+          turnId: 'turn-newer',
+          state: 'completed',
+          outcome: 'success',
+          startedAt: 10,
+          completedAt: 11
+        }
+      })
+    )
+    preparedSql.length = 0
+    expect(admitTagged('1700000003003-0123456789abcdef0123456789abcdef').value).toMatchObject({
+      kind: 'refused',
+      refusal: { details: { reason: 'continuationSuperseded' } }
+    })
+    expect(preparedSql.filter((sql) => sql.includes('journal_submission_recovery'))).toEqual([])
+    realPrepare(
+      "DELETE FROM journal_items WHERE session_id=? AND epoch=? AND item_id='turn-newer'"
+    ).run(SESSION, EPOCH)
     realPrepare(
       "DELETE FROM journal_submission_attempts WHERE session_id=? AND epoch=? AND message_id LIKE 'unrec-%'"
     ).run(SESSION, EPOCH)

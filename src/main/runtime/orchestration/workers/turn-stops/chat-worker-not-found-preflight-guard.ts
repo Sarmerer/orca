@@ -36,33 +36,6 @@ export function isLiveContinueTarget(input: ContinueLivenessInput): boolean {
   )
 }
 
-export async function resolvePriorBudget(
-  input: ContinueLivenessInput,
-  prior: string
-): Promise<'already-continued-this-turn' | 'budget-spent' | 'superseded'> {
-  if (prior === input.request.id) {
-    return 'already-continued-this-turn'
-  }
-  const host = getStructuredAgentSessionHost()
-  if (host) {
-    try {
-      const reads = await host.journalReads(input.request.sessionId)
-      const stopped = await reads.input(
-        { kind: 'user-stop-unresumed' },
-        { signal: input.preflightSignal }
-      )
-      if (stopped.answer || !isLiveContinueTarget(input)) {
-        return 'superseded'
-      }
-    } catch {
-      if (!isLiveContinueTarget(input)) {
-        return 'superseded'
-      }
-    }
-  }
-  return 'budget-spent'
-}
-
 /** Coordinates local AbortSignal cancellation across preflight reads and an external stop signal. */
 export function createPreflightGuard(isLive: () => boolean, externalSignal?: AbortSignal) {
   const controller = new AbortController()

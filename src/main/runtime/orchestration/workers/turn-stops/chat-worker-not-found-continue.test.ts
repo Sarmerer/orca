@@ -878,5 +878,19 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     expect(await h.rig.stop()).toMatchObject({ ok: true })
     await escalateChatWorkerError(second.failure, h.deps)
     expect(h.coordinatorMail().map((m) => m.type)).toEqual(['status'])
+
+    // Obsolete exhausted-budget 404 after a newer turn completed also does not escalate.
+    const h2 = await createSupervisedHarness()
+    const t1 = await h2.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+    await escalateChatWorkerError(t1.failure, h2.deps)
+    const t2 = await h2.appendFailedTurnFromNotice('turn-2', ANTIGRAVITY_NOT_FOUND_WARNING)
+    await h2.appendTurn('turn-3', {
+      state: 'completed',
+      outcome: 'success',
+      startedAt: NOW + 20,
+      completedAt: NOW + 21
+    })
+    await escalateChatWorkerError(t2.failure, h2.deps)
+    expect(h2.coordinatorMail().map((m) => m.type)).toEqual(['status'])
   })
 })

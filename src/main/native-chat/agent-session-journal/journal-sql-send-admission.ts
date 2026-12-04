@@ -152,12 +152,20 @@ export function applyJournalSqlSendAdmission(
   if (!carried) {
     return superseded()
   }
+  if (
+    input.submissionTag !== undefined &&
+    (eligibility.prompts.length > 0 || !isJournalTaggedContinuationAdmissible(db, scope, input))
+  ) {
+    return superseded()
+  }
   const settleCarried = () =>
     settleJournalDomainCarriedCards(db, scope, id, carried, { fence: input.fence, savedAt })
   let queue = false
+  let working = false
   let queueBlocksWithoutWaking = false
   if (operation.fromAgent || !pendingPromptsAllUnanswerableHere(eligibility.prompts)) {
-    queue = eligibility.prompts.length > 0 || eligibility.work.working() || !!eligibility.pending
+    working = eligibility.prompts.length === 0 && eligibility.work.working()
+    queue = eligibility.prompts.length > 0 || working || !!eligibility.pending
     if (!queue && operation.fromAgent) {
       queue = readJournalDomainQueuePauseContext(
         db,
@@ -198,24 +206,18 @@ export function applyJournalSqlSendAdmission(
     return superseded()
   }
   if (input.submissionTag !== undefined) {
-    if (
-      eligibility.prompts.length > 0 ||
-      !isJournalTaggedContinuationAdmissible(db, scope, input) ||
-      eligibility.work.working()
-    ) {
+    if (working || eligibility.pending || (queue && !queueBlocksWithoutWaking)) {
       return superseded()
     }
     if (queue || hasJournalLiveEditHold(db, scope, savedAt)) {
-      return !queue || queueBlocksWithoutWaking
-        ? empty({
-            kind: 'refused',
-            refusal: refuse(
-              'agent_session_conflict',
-              { reason: 'claimConflicted' },
-              'A queued message blocks continuation without waking the worker.'
-            )
-          })
-        : superseded()
+      return empty({
+        kind: 'refused',
+        refusal: refuse(
+          'agent_session_conflict',
+          { reason: 'claimConflicted' },
+          'A queued message blocks continuation without waking the worker.'
+        )
+      })
     }
   }
   if (queue) {
