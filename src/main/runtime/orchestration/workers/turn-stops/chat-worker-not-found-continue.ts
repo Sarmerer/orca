@@ -272,7 +272,7 @@ async function attemptAutoContinue(
     if (!result.ok) {
       return result.refusal.details?.reason === 'continuationSuperseded' || !isLiveChat()
         ? 'superseded'
-        : resolveRefusedContinueOutcome({
+        : await resolveRefusedContinueOutcome({
             sessionId,
             requestId: request.id,
             prior,

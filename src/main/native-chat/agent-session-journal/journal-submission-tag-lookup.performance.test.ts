@@ -337,9 +337,10 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     }
     migrateJournalDomainSchema(database)
     database.exec(createAgentSessionRecordTablesSql())
+    const sessionRecord = agentSessionRecordFixture({ sessionId: SESSION })
     database
       .prepare('INSERT INTO agent_session_records(session_id, record_json) VALUES (?, ?)')
-      .run(SESSION, JSON.stringify(agentSessionRecordFixture({ sessionId: SESSION })))
+      .run(SESSION, JSON.stringify(sessionRecord))
     database
       .prepare(
         `INSERT INTO journal_chat_state(session_id, workspace_id, epoch, last_sequence)
@@ -579,7 +580,15 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
               ...(noWaitingCards ? { noWaitingCards: true as const } : {}),
               send: {
                 handle: 'owner-1',
-                record: null,
+                record: {
+                  currentFence: 1,
+                  ownerObservation: {
+                    claimStatus: 'claimed',
+                    handoffStage: null,
+                    unreconciled: false
+                  }
+                },
+                child: { fence: 1 },
                 operationalRevision: 1,
                 openedThrough: { epoch: EPOCH, sequence: 0 },
                 handingOver: [],
@@ -702,9 +711,16 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       refusal: { details: { reason: 'continuationSuperseded' } }
     })
     expect(preparedSql.filter((sql) => sql.includes('journal_submission_recovery'))).toEqual([])
+    // With 100 legacy-fence unrecovered unknown rows, live tagged admission still succeeds with 0 recovery scans (uses journal_submission_latest_fence).
     realPrepare(
       "DELETE FROM journal_items WHERE session_id=? AND epoch=? AND item_id='turn-newer'"
     ).run(SESSION, EPOCH)
+    preparedSql.length = 0
+    expect(admitTagged('1700000003005-0123456789abcdef0123456789abcdef').value).toMatchObject({
+      kind: 'admitted'
+    })
+    expect(preparedSql.filter((sql) => sql.includes('journal_submission_recovery'))).toEqual([])
+    expect(preparedSql.some((sql) => sql.includes('journal_submission_latest_fence'))).toBe(true)
     realPrepare(
       "DELETE FROM journal_submission_attempts WHERE session_id=? AND epoch=? AND message_id LIKE 'unrec-%'"
     ).run(SESSION, EPOCH)

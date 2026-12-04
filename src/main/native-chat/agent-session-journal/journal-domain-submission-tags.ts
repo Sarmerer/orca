@@ -1,10 +1,17 @@
 import type Database from '../../sqlite/sync-database'
 import { refuse } from '../../../shared/agent-session/failures/agent-session-wire-refusals'
 import { readAgentJournalTurn } from '../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
-import type { AgentJournalRenderItem } from '../../../shared/agent-session/journal/agent-session-journal-types'
+import type {
+  AgentJournalRenderItem,
+  AgentJournalSubmission
+} from '../../../shared/agent-session/journal/agent-session-journal-types'
+import { hasJournalLiveEditHold } from './journal-domain-edit-leases'
 import { journalDomainNewestTurn } from './journal-domain-input-populations'
+import { nextJournalDomainQueueCard } from './journal-domain-submission-consume'
+import { journalDomainSubmission } from './journal-domain-status-inputs'
 import { readJournalDomainUserStopInForce } from './journal-domain-queue-reads'
 import type { JournalSqlScope } from './journal-sql-scope'
+import type { JournalWriterHostFacts } from './journal-writer-host-facts'
 
 /** Shared PK + journal_submission_head lookup for non-rejected current tagged submissions. */
 export function findJournalSubmissionWithTag(
@@ -103,3 +110,100 @@ export const taggedContinuationConflictRefusal = () => ({
     'A queued message blocks continuation without waking the worker.'
   )
 })
+
+/** Checks live-fence owed sends via journal_submission_latest_fence without scanning legacy fences. */
+export function hasJournalTaggedContinuationWork(
+  db: Database.Database,
+  scope: JournalSqlScope,
+  work: {
+    activeTurnId(): string | null
+    liveFence: number | null
+    owesSend(submission: AgentJournalSubmission): boolean
+  },
+  send: { continuingUnadmitted: readonly string[]; finalizing: readonly string[] }
+): boolean {
+  if (work.activeTurnId() !== null) {
+    return true
+  }
+  const hasExplicit = (ids: readonly string[]) =>
+    ids.some((id) => {
+      const sub = journalDomainSubmission(scope, id)
+      return sub !== undefined && work.owesSend(sub)
+    })
+  if (hasExplicit(send.continuingUnadmitted) || hasExplicit(send.finalizing)) {
+    return true
+  }
+  if (work.liveFence === null) {
+    return false
+  }
+  const rows = db
+    .prepare(
+      `SELECT payload_json FROM journal_submission_attempts INDEXED BY journal_submission_latest_fence
+       WHERE session_id=? AND epoch=? AND current=1 AND dispatch_fence>=?
+         AND (dispatch_state='pending' OR (dispatch_state='unknown' AND recovered=0))`
+    )
+    .all(...scope.prefix, work.liveFence)
+  return rows.some((row) => {
+    const sub = scope.decode<AgentJournalSubmission>(row.payload_json)
+    return sub !== undefined && work.owesSend(sub)
+  })
+}
+
+export function evaluateTaggedContinuationAdmission(
+  db: Database.Database,
+  scope: JournalSqlScope,
+  savedAt: number,
+  input: {
+    payloadFingerprint: string
+    submissionTag?: string
+    knownNonUsageLimitTurnItemId?: string
+    targetSelection?: unknown
+  },
+  eligibility: {
+    prompts: readonly unknown[]
+    pending: unknown
+    work: {
+      activeTurnId(): string | null
+      liveFence: number | null
+      owesSend(submission: AgentJournalSubmission): boolean
+    }
+  },
+  facts: Pick<JournalWriterHostFacts, 'reopenFloor' | 'mail' | 'noWaitingCards'> & {
+    send: { continuingUnadmitted: readonly string[]; finalizing: readonly string[] }
+  }
+) {
+  if (
+    eligibility.prompts.length > 0 ||
+    !isJournalTaggedContinuationAdmissible(db, scope, input) ||
+    Boolean(eligibility.pending) ||
+    Boolean(input.targetSelection) ||
+    hasJournalTaggedContinuationWork(db, scope, eligibility.work, facts.send)
+  ) {
+    return 'superseded' as const
+  }
+  let selectedCard: { position: number; messageId: string } | undefined
+  let queueBlocksWithoutWaking = false
+  if (!facts.noWaitingCards) {
+    const next = nextJournalDomainQueueCard(db, scope, {
+      reopenFloor: facts.reopenFloor ?? null,
+      now: savedAt,
+      automatic: false,
+      steer: false,
+      mail: facts.mail,
+      waitingOnly: true,
+      ...(input.knownNonUsageLimitTurnItemId !== undefined
+        ? { knownNonUsageLimitTurnItemId: input.knownNonUsageLimitTurnItemId }
+        : {})
+    })
+    if (next.kind === 'needs-custody') {
+      return next
+    }
+    selectedCard = next.card ?? undefined
+    queueBlocksWithoutWaking =
+      next.card !== null && (next.editHeld === true || next.owed === 'stale')
+  }
+  if (queueBlocksWithoutWaking || hasJournalLiveEditHold(db, scope, savedAt, selectedCard)) {
+    return taggedContinuationConflictRefusal()
+  }
+  return selectedCard ? ('superseded' as const) : null
+}
