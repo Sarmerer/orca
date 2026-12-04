@@ -8,10 +8,6 @@ import { lazyZodSchema } from '../../../shared/schema/lazy-zod-schema'
 import { resolveClaudeGlobalConfigFile } from '../../claude/configuration/claude-folder-trust-file'
 import { execSecurityCommand } from '../../macos-keychain/generic-password'
 import { describeClaudeProfile, readClaudeProfileObject } from '../profiles/claude-profile-paths'
-import {
-  measureRetainedClaudeHistory,
-  removeClaudeProfileFolder
-} from '../profiles/claude-profile-retained-history'
 import { claudeConfigDirSpellings, claudeKeychainService } from '../runtime-auth/keychain'
 
 export type ClaudeFolderLogin = {
@@ -226,17 +222,25 @@ export async function removeClaudeAccountFolder(
     }
   }
   const { getClaudeAgentViewService } = await import('../../claude/agent-view/agent-view-service')
+  const { removeClaudeProfileFolder } = await import('../profiles/claude-profile-retained-history')
   await getClaudeAgentViewService(dataRoot).removeProfile(home, () =>
     removeClaudeProfileFolder(dirname(home), options)
   )
 }
 
-export function measureClaudeAccountRetainedHistory(
+export async function measureClaudeAccountRetainedHistory(
   dataRoot: string,
   accountId: string,
-  sharedHome: string
+  sharedHome: string,
+  signal: AbortSignal
 ): Promise<number> {
-  return measureRetainedClaudeHistory(dirname(claudeAccountHome(dataRoot, accountId)), sharedHome)
+  const { measureRetainedClaudeHistory } =
+    await import('../profiles/claude-profile-retained-history')
+  return measureRetainedClaudeHistory(
+    dirname(claudeAccountHome(dataRoot, accountId)),
+    sharedHome,
+    signal
+  )
 }
 
 function claudeAccountHome(dataRoot: string, accountId: string): string {

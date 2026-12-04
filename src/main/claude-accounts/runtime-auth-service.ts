@@ -2,6 +2,14 @@ import { join } from 'node:path'
 import { getAppEnvironment } from '../../shared/app-lifecycle/app-environment'
 import { toWindowsWslPath } from '../../shared/file-access/wsl-paths'
 import { resolveLocalAccountRuntimeTarget } from '../../shared/agent-accounts/local-account-runtime'
+import {
+  throwIfSignalAborted,
+  waitForPromiseWithSignal
+} from '../../shared/concurrency/abort-signal-reason'
+import {
+  createSharedCancellableReader,
+  type SharedCancellableReader
+} from '../../shared/concurrency/shared-cancellable-reader'
 import type { Store } from '../persistence/loading-store/store'
 import { isWslDistroRunning } from '../wsl/discovery/wsl-background-distro-gate'
 import { getDefaultWslDistro, getWslHome } from '../wsl/discovery/distro-catalog'
@@ -26,7 +34,7 @@ export class ClaudeRuntimeAuthService {
   private readonly wslRouter?: ClaudeWslProfileRouter
   private readonly dataRoot = getAppEnvironment().getPath('userData')
   private mutationQueue: Promise<unknown> = Promise.resolve()
-  private readonly measurements = new Map<string, Promise<number>>()
+  private readonly measurements = new Map<string, SharedCancellableReader<number>>()
 
   constructor(
     private readonly store: Pick<Store, 'getSettings'>,
@@ -133,27 +141,36 @@ export class ClaudeRuntimeAuthService {
   }
 
   /** Bytes of conversations only this account's folder holds; repeated opens share one walk. */
-  measureAccountRetainedHistory(
+  async measureAccountRetainedHistory(
     accountId: string,
-    target: ClaudeAccountSelectionTarget
+    target: ClaudeAccountSelectionTarget,
+    consumer: AbortSignal
   ): Promise<number> {
+    throwIfSignalAborted(consumer)
     const wsl = this.wslRouteFor(target)
     const key = wsl ? `${wsl.distro}\0${accountId}` : accountId
-    const running = this.measurements.get(key)
-    if (running) {
-      return running
+    const reader = this.measurements.get(key) ?? createSharedCancellableReader<number>(0)
+    this.measurements.set(key, reader)
+    try {
+      const read = reader.read(
+        (signal) =>
+          wsl
+            ? wsl.router.measureRetainedHistory(wsl.distro, accountId, signal)
+            : measureClaudeAccountRetainedHistory(
+                this.dataRoot,
+                accountId,
+                this.router.systemDefaultHome(),
+                signal
+              ),
+        consumer
+      )
+      return await waitForPromiseWithSignal(read, consumer)
+    } finally {
+      reader.release(consumer)
+      if (!reader.isRunning() && this.measurements.get(key) === reader) {
+        this.measurements.delete(key)
+      }
     }
-    const measurement = (
-      wsl
-        ? wsl.router.measureRetainedHistory(wsl.distro, accountId)
-        : measureClaudeAccountRetainedHistory(
-            this.dataRoot,
-            accountId,
-            this.router.systemDefaultHome()
-          )
-    ).finally(() => this.measurements.delete(key))
-    this.measurements.set(key, measurement)
-    return measurement
   }
 
   /** Install skills and plugins in System default so accounts can share them. */

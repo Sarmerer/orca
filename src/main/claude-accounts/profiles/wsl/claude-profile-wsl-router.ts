@@ -8,6 +8,7 @@ import {
 import { WSL_CLAUDE_PROFILE_HELPER_FILENAME } from '../../../../shared/remote-runtime/orcad-distribution/remote-bundle-artifacts'
 import { parseWslUncPath, toWindowsWslPath } from '../../../../shared/file-access/wsl-paths'
 import { getWslHomeAsync, listRunningWslDistrosAsync } from '../../../wsl/discovery/distro-catalog'
+import { waitForPromiseWithSignal } from '../../../../shared/concurrency/abort-signal-reason'
 import { runWslProcess, type WslSpec } from '../../../wsl/execution/wsl-runner'
 import { runWslGuestNodeHelper } from '../../../wsl/execution/wsl-guest-node-helper'
 import { describeWslProcessFailure } from '../../../wsl/execution/wsl-process-failure'
@@ -24,10 +25,6 @@ import {
   type ClaudeFolderLogin
 } from '../../sign-in/claude-account-folder'
 import { wslClaudeProfile, wslClaudeProfilePointer } from './claude-profile-wsl-paths'
-import {
-  GUEST_MEASURE_HISTORY_SCRIPT,
-  GUEST_REMOVE_KEEPING_HISTORY_SCRIPT
-} from '../claude-profile-retained-history'
 import type { ClaudeRuntimeAuthPreparation } from '../../runtime-auth/runtime-auth-types'
 import {
   findClaudeAccount,
@@ -78,11 +75,16 @@ export class ClaudeWslProfileRouter {
     return settled.filter((distro): distro is string => distro !== null)
   }
 
-  private async resolve(distro: string) {
+  private async guestHome(distro: string): Promise<string> {
     const home = parseWslUncPath((await getWslHomeAsync(distro)) ?? '')?.linuxPath
     if (!home?.startsWith('/')) {
       throw new Error(`Could not read the home folder of WSL distro ${distro}.`)
     }
+    return home
+  }
+
+  private async resolve(distro: string) {
+    const home = await this.guestHome(distro)
     const selected = this.selectedProfile(home, distro)
     return { home, selected, profile: await this.routed(distro, home, selected) }
   }
@@ -203,6 +205,8 @@ export class ClaudeWslProfileRouter {
     options: { deleteRetainedHistory: boolean }
   ): Promise<void> {
     await this.setups.get(accountId)?.catch(() => {})
+    const { GUEST_REMOVE_KEEPING_HISTORY_SCRIPT } =
+      await import('../claude-profile-retained-history')
     await runGuest(distro, {
       script: GUEST_REMOVE_KEEPING_HISTORY_SCRIPT,
       args: [
@@ -214,13 +218,20 @@ export class ClaudeWslProfileRouter {
     })
   }
 
-  async measureRetainedHistory(distro: string, accountId: string): Promise<number> {
+  async measureRetainedHistory(
+    distro: string,
+    accountId: string,
+    signal: AbortSignal
+  ): Promise<number> {
+    const { GUEST_MEASURE_HISTORY_SCRIPT } = await import('../claude-profile-retained-history')
+    const folder = await waitForPromiseWithSignal(this.accountFolder(distro, accountId), signal)
     const bytes = Number(
       await runGuest(distro, {
         script: GUEST_MEASURE_HISTORY_SCRIPT,
-        args: [await this.accountFolder(distro, accountId)],
+        args: [folder],
         shell: 'bash',
-        loginPath: 'none'
+        loginPath: 'none',
+        signal
       })
     )
     if (!Number.isSafeInteger(bytes) || bytes < 0) {
@@ -230,7 +241,7 @@ export class ClaudeWslProfileRouter {
   }
 
   private async accountFolder(distro: string, accountId: string): Promise<string> {
-    const { home } = await this.resolve(distro)
+    const home = await this.guestHome(distro)
     return posix.dirname(wslClaudeProfile(home, distro, accountId).profile.home)
   }
 

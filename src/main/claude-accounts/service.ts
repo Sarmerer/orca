@@ -160,9 +160,11 @@ export class ClaudeAccountService {
     )
   }
 
-  async measureRetainedHistory(accountId: string): Promise<{ bytes: number }> {
+  async measureRetainedHistory(accountId: string, signal: AbortSignal): Promise<{ bytes: number }> {
     const target = getClaudeSelectionTargetForAccount(this.selection.requireAccount(accountId))
-    return { bytes: await this.runtimeAuth.measureAccountRetainedHistory(accountId, target) }
+    return {
+      bytes: await this.runtimeAuth.measureAccountRetainedHistory(accountId, target, signal)
+    }
   }
 
   // Outside the mutation queue: a pending sign-in can hold it for minutes, and this

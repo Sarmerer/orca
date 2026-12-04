@@ -2,6 +2,11 @@ import type { Dirent } from 'node:fs'
 import { lstat, opendir, readdir, rmdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { isDefinitiveAbsence } from '../../../shared/errors/definitive-filesystem-absence'
+import {
+  abortSignalReason,
+  isAbortSignalReason,
+  throwIfSignalAborted
+} from '../../../shared/concurrency/abort-signal-reason'
 import { removeTree } from '../../../shared/file-write/windows-transient-lock-removal'
 import { scanWorkspaceSpaceEntryTree } from '../../../shared/workspace-disk-space/workspace-space-entry-traversal'
 import { MERGE_PENDING_SUFFIX, removeDirectoryLink } from '../../filesystem/merged-directory-link'
@@ -69,11 +74,12 @@ async function isRealDirectory(path: string): Promise<boolean> {
 }
 
 /** Bytes of files under one retained entry, never through a link; unreadable parts fail it. */
-async function measureEntry(path: string): Promise<number> {
+async function measureEntry(path: string, signal?: AbortSignal): Promise<number> {
   const scan = await scanWorkspaceSpaceEntryTree<Dirent>({
     rootPath: path,
     rootName: basename(path),
     concurrency: MEASURE_CONCURRENCY,
+    signal,
     entryName: (child) => child.name,
     joinPath: join,
     classifyEntry: async (entryPath) => {
@@ -86,9 +92,9 @@ async function measureEntry(path: string): Promise<number> {
         : { kind: 'file', sizeBytes: stats.size }
     },
     readDirectory: (directory) => opendir(directory),
-    checkCancelled: () => {},
-    createCancellationError: () => new Error('Cancelled'),
-    isCancellationError: () => false
+    checkCancelled: () => throwIfSignalAborted(signal),
+    createCancellationError: () => (signal ? abortSignalReason(signal) : new Error('Cancelled')),
+    isCancellationError: (error) => isAbortSignalReason(signal, error)
   })
   if (scan.skippedEntryCount > 0) {
     throw new RetainedHistoryUnreadableError(`Could not read all of ${path}`)
@@ -99,8 +105,10 @@ async function measureEntry(path: string): Promise<number> {
 /** Bytes of files in the retained entries; an unreadable entry fails the whole measurement. */
 export async function measureRetainedClaudeHistory(
   folder: string,
-  sharedHome: string
+  sharedHome: string,
+  signal?: AbortSignal
 ): Promise<number> {
+  throwIfSignalAborted(signal)
   const home = join(folder, 'home')
   if (!(await isRealDirectory(folder)) || !(await isRealDirectory(home))) {
     return 0
@@ -108,8 +116,9 @@ export async function measureRetainedClaudeHistory(
   const retained = await retainedHistoryFilter(home, sharedHome)
   let bytes = 0
   for (const entry of await readdir(home, { withFileTypes: true })) {
+    throwIfSignalAborted(signal)
     if (retained(entry)) {
-      bytes += await measureEntry(join(home, entry.name))
+      bytes += await measureEntry(join(home, entry.name), signal)
     }
   }
   return bytes
@@ -270,18 +279,6 @@ const GUEST_PREAMBLE = [
   '  require_listable "$folder"',
   '  real_dir "$home" || return 1',
   '  require_listable "$home"',
-  '}',
-  `entry_bytes() { find "$1" -type f -printf '%s\\n' | awk '{ s += $1 } END { printf "%.0f", s }'; }`,
-  'measure_total() {',
-  '  local total=0 entry size',
-  '  if listable_home; then',
-  '    while IFS= read -r -d "" entry; do',
-  '      kept "$entry" || continue',
-  '      size=$(entry_bytes "$entry") || exit 1',
-  '      total=$((total + size))',
-  '    done < <(entries "$home")',
-  '  fi',
-  '  printf "%s\\n" "$total"',
   '}'
 ]
 
@@ -315,4 +312,14 @@ export const GUEST_REMOVE_KEEPING_HISTORY_SCRIPT = [
 ].join('\n')
 
 /** Guest twin of `measureRetainedClaudeHistory`: prints the byte total, or fails. */
-export const GUEST_MEASURE_HISTORY_SCRIPT = [...GUEST_PREAMBLE, 'measure_total'].join('\n')
+export const GUEST_MEASURE_HISTORY_SCRIPT = [
+  ...GUEST_PREAMBLE,
+  'listable_home || { printf "0\\n"; exit; }',
+  'retained_entries() {',
+  '  while IFS= read -r -d "" entry; do',
+  '    if kept "$entry"; then printf "%s\\0" "$entry"; fi',
+  '  done < <(entries "$home")',
+  '}',
+  // xargs bounds argv size; file names stay NUL-delimited throughout.
+  `retained_entries | xargs -0 -r bash -c 'find "$@" -type f -printf "%s\\n"' find | awk '{ s += $1 } END { printf "%.0f\\n", s }'`
+].join('\n')

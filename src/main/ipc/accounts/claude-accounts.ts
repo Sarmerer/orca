@@ -37,9 +37,6 @@ export function registerClaudeAccountIpcHandlers(
         deleteRetainedHistory: args.deleteRetainedHistory
       })
   )
-  ipc.handle('claudeAccounts:measureRetainedHistory', (_event, args: { accountId: string }) =>
-    claudeAccounts.measureRetainedHistory(args.accountId)
-  )
   ipc.handle(
     'claudeAccounts:rename',
     (_event, args: { accountId: string; displayName: string | null }) =>

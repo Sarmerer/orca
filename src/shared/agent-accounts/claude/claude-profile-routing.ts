@@ -1,6 +1,9 @@
 /** The pane's path to the which-account file the `claude` shell function re-reads on every launch. */
 export const CLAUDE_PROFILE_POINTER_ENV = 'ORCA_CLAUDE_PROFILE_POINTER'
 
+/** Setup writes this marker only after completing successfully. */
+export const CLAUDE_PROFILE_MARKER_FILE = 'profile.json'
+
 /** Set beside every CLAUDE_CONFIG_DIR Orca injects, so its own value never reads as the user's. */
 export const CLAUDE_INJECTED_CONFIG_DIR_ENV = 'ORCA_CLAUDE_INJECTED_CONFIG_DIR'
 

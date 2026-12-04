@@ -41,12 +41,13 @@ type RetainedHistory =
 
 function useClaudeRetainedHistory(
   model: ClaudeRemovalModel,
-  accountId: string
+  accountId: string,
+  open: boolean
 ): { history: RetainedHistory; retry: () => void } {
   const [attempt, setAttempt] = useState(0)
   const [history, setHistory] = useState<RetainedHistory>({ status: 'measuring' })
   const measure = useEffectEvent((signal: AbortSignal) => {
-    measureClaudeRetainedHistory(model.accountOwner, accountId).then(
+    measureClaudeRetainedHistory(model.accountOwner, accountId, signal).then(
       ({ bytes }) => !signal.aborted && setHistory({ status: 'measured', bytes }),
       (error: unknown) =>
         !signal.aborted &&
@@ -56,10 +57,13 @@ function useClaudeRetainedHistory(
     )
   })
   useEffect(() => {
+    if (!open) {
+      return
+    }
     const controller = new AbortController()
     measure(controller.signal)
     return () => controller.abort()
-  }, [accountId, attempt])
+  }, [accountId, attempt, open])
   return {
     history,
     retry: () => {
@@ -157,14 +161,16 @@ function ClaudeAccountRemovalContent({
   model,
   target,
   accountLabel,
+  open,
   t
 }: {
   model: ClaudeRemovalModel
   target: RemoveAccountTarget
   accountLabel: string
+  open: boolean
   t: Translate
 }): React.JSX.Element {
-  const { history, retry } = useClaudeRetainedHistory(model, target.id)
+  const { history, retry } = useClaudeRetainedHistory(model, target.id, open)
   const [deleteHistory, setDeleteHistory] = useState(false)
   const deletes = deleteHistory && history.status === 'measured' && history.bytes > 0
   return (
@@ -232,13 +238,18 @@ export function ClaudeAccountRemovalDialog({
   target: RemoveAccountTarget | null
   t?: Translate
 }): React.JSX.Element {
-  // Each open starts over (keep, fresh size); the last target stays rendered while closing.
-  const [shown, setShown] = useState({ target, generation: 0 })
-  if (target && target !== shown.target) {
-    setShown({ target, generation: shown.generation + 1 })
+  const account = target && model.claudeAccounts.accounts.find((entry) => entry.id === target.id)
+  const accountLabel = account ? getManagedAccountInlineLabel(account) : ''
+  // Keep the last label for the closing animation without walking the roster while closed.
+  const [shown, setShown] = useState({ target, accountLabel, generation: 0 })
+  if (target && (target !== shown.target || accountLabel !== shown.accountLabel)) {
+    setShown({
+      target,
+      accountLabel,
+      generation: shown.generation + Number(target !== shown.target)
+    })
   }
   const content = target ?? shown.target
-  const account = model.claudeAccounts.accounts.find((entry) => entry.id === content?.id)
   return (
     <Dialog
       open={target !== null}
@@ -251,7 +262,8 @@ export function ClaudeAccountRemovalDialog({
             key={`${shown.generation}:${getProviderAccountsOwnerKey(model.accountOwner)}`}
             model={model}
             target={content}
-            accountLabel={account ? getManagedAccountInlineLabel(account) : ''}
+            open={target !== null}
+            accountLabel={target ? accountLabel : shown.accountLabel}
             t={t}
           />
         ) : null}

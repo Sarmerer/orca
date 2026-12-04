@@ -3,6 +3,11 @@ import type { ClaudeRateLimitAccountsState } from '../../../../../shared/agent-a
 import type { RuntimeClientTarget } from '../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
 import { callRuntimeRpc } from '../../rpc/calls/runtime-rpc-call'
 import { RuntimeRpcCallError } from '../../rpc/calls/runtime-rpc-result'
+import { subscribeRuntimeRpc } from '../../rpc/subscriptions/runtime-rpc-subscribe'
+import {
+  throwIfSignalAborted,
+  waitForPromiseWithSignal
+} from '../../../../../shared/concurrency/abort-signal-reason'
 
 const REMOTE_ACCOUNT_MUTATION_TIMEOUT_MS = 30_000
 
@@ -51,15 +56,49 @@ export function claudeRemovalUnsupportedOnOldHost(error: unknown, hostLabel: str
 /** Size of the conversations only this account holds; older hosts reject with method_not_found. */
 export async function measureClaudeRetainedHistory(
   target: RuntimeClientTarget,
-  accountId: string
+  accountId: string,
+  signal: AbortSignal
 ): Promise<{ bytes: number }> {
-  if (target.kind === 'environment') {
-    return callRuntimeRpc<{ bytes: number }>(
-      target,
-      'accounts.measureClaudeRetainedHistory',
-      { accountId },
-      { timeoutMs: REMOTE_ACCOUNT_MUTATION_TIMEOUT_MS }
+  throwIfSignalAborted(signal)
+  const result = Promise.withResolvers<{ bytes: number }>()
+  let finished = false
+  let unsubscribe: (() => void) | undefined
+  void subscribeRuntimeRpc(
+    target,
+    'accounts.measureClaudeRetainedHistory',
+    { accountId },
+    {
+      onEvent: (value) => {
+        if (
+          value &&
+          typeof value === 'object' &&
+          'bytes' in value &&
+          typeof value.bytes === 'number' &&
+          Number.isSafeInteger(value.bytes) &&
+          value.bytes >= 0
+        ) {
+          result.resolve({ bytes: value.bytes })
+        } else {
+          result.reject(new Error('Invalid Claude history size'))
+        }
+      },
+      onError: result.reject,
+      onClose: () => result.reject(new Error('Claude history size connection closed'))
+    }
+  ).then((subscription) => {
+    if (finished) {
+      subscription.unsubscribe()
+    } else {
+      unsubscribe = subscription.unsubscribe
+    }
+  }, result.reject)
+  try {
+    return await waitForPromiseWithSignal(
+      result.promise,
+      AbortSignal.any([signal, AbortSignal.timeout(REMOTE_ACCOUNT_MUTATION_TIMEOUT_MS)])
     )
+  } finally {
+    finished = true
+    unsubscribe?.()
   }
-  return window.api.claudeAccounts.measureRetainedHistory({ accountId })
 }

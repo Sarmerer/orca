@@ -272,8 +272,8 @@ export class RuntimeAccountController {
     return this.requireServices().claudeAccounts.removeAccount(...args)
   }
 
-  measureClaudeRetainedHistory(accountId: string) {
-    return this.requireServices().claudeAccounts.measureRetainedHistory(accountId)
+  measureClaudeRetainedHistory(accountId: string, signal: AbortSignal) {
+    return this.requireServices().claudeAccounts.measureRetainedHistory(accountId, signal)
   }
 
   beginClaudeSignIn(request: ClaudeSignInRequest): Promise<ClaudeAccountSignIn> {

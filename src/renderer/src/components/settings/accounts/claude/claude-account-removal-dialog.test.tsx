@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComponentProps } from 'react'
+import type { RuntimeRpcSubscriptionHandlers } from '@/runtime/rpc/subscriptions/runtime-rpc-subscribe'
 import { ClaudeAccountRemovalDialog } from './claude-account-removal-dialog'
 
 vi.mock('@/i18n/i18n', async (importOriginal) => ({
@@ -14,6 +15,19 @@ const api = {
   measureRetainedHistory: vi.fn<() => Promise<{ bytes: number }>>(),
   remove: vi.fn(async () => ({ accounts: [] }))
 }
+
+const unsubscribe = vi.fn()
+vi.mock('@/runtime/rpc/subscriptions/runtime-rpc-subscribe', () => ({
+  subscribeRuntimeRpc: async (
+    _target: unknown,
+    _method: string,
+    _params: unknown,
+    handlers: RuntimeRpcSubscriptionHandlers
+  ) => {
+    void Promise.resolve(api.measureRetainedHistory()).then(handlers.onEvent, handlers.onError)
+    return { unsubscribe }
+  }
+}))
 
 function model(): ComponentProps<typeof ClaudeAccountRemovalDialog>['model'] {
   return {
@@ -41,6 +55,7 @@ beforeEach(() => {
   Object.defineProperty(window, 'api', { configurable: true, value: { claudeAccounts: api } })
   api.measureRetainedHistory.mockReset()
   api.remove.mockClear()
+  unsubscribe.mockClear()
 })
 afterEach(cleanup)
 
@@ -86,6 +101,18 @@ describe('Claude account removal dialog', () => {
     await act(async () => {})
     expect(screen.getByText('2.00 KB')).toBeTruthy()
     expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('releases the host scan on close even while the content animates out', async () => {
+    const measurement = Promise.withResolvers<{ bytes: number }>()
+    api.measureRetainedHistory.mockReturnValue(measurement.promise)
+    const props = { model: model() }
+    const target = { id: 'a', runtime: { runtime: 'host' as const } }
+    const view = render(<ClaudeAccountRemovalDialog {...props} target={target} />)
+    await act(async () => {})
+    view.rerender(<ClaudeAccountRemovalDialog {...props} target={null} />)
+    await act(async () => {})
+    expect(unsubscribe).toHaveBeenCalledOnce()
   })
 
   it('starts over when the dialog now belongs to another host', async () => {

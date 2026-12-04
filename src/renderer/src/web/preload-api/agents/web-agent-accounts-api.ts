@@ -175,8 +175,6 @@ export function createClaudeAccountsApi(): PreloadApi['claudeAccounts'] {
           ).catch((error: unknown) => {
             throw claudeRemovalUnsupportedOnOldHost(error, servingHostLabel())
           }),
-    measureRetainedHistory: ({ accountId }) =>
-      callRuntimeResult<{ bytes: number }>('accounts.measureClaudeRetainedHistory', { accountId }),
     rename: ({ accountId, displayName }) =>
       callRuntimeResult<ClaudeRateLimitAccountsState>(
         'accounts.renameClaude',

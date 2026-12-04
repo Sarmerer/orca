@@ -3,6 +3,7 @@ import * as hostPath from 'node:path'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
   CLAUDE_INJECTED_CONFIG_DIR_ENV,
+  CLAUDE_PROFILE_MARKER_FILE,
   CLAUDE_USER_CONFIG_DIR_ENV
 } from '../../../shared/agent-accounts/claude/claude-profile-routing'
 import { isDefinitiveAbsence } from '../../../shared/errors/definitive-filesystem-absence'
@@ -109,9 +110,6 @@ function readOwnershipMarker(file: string): string | null {
   const { version, accountId, runtime, distro } = marker.value
   return comparableOwnershipRecord(version, accountId, runtime, distro)
 }
-
-// Setup writes this marker only after completing successfully.
-export const CLAUDE_PROFILE_MARKER_FILE = 'profile.json'
 
 export function claudeProfileMarkerPath(profile: ClaudeProfileDescriptor): string {
   const path = profile.target.runtime === 'wsl' ? hostPath.posix : hostPath

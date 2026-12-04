@@ -1,7 +1,7 @@
 import { lstatSync, readdirSync, type Stats } from 'node:fs'
 import { lstat, readdir } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { CLAUDE_PROFILE_MARKER_FILE as PROFILE_MARKER } from './claude-profile-paths'
+import { CLAUDE_PROFILE_MARKER_FILE as PROFILE_MARKER } from '../../../shared/agent-accounts/claude/claude-profile-routing'
 
 function lstatOrNull(path: string): Stats | null {
   try {

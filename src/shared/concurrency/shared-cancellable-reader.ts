@@ -1,40 +1,38 @@
-import type { CodexHistoryDiskUsage } from '../../../../shared/workspace-cleanup/codex-history-disk-usage'
+type Consumer = string | AbortSignal
 
-export type CodexHistoryDiskUsageReader = {
+export type SharedCancellableReader<T> = {
   /**
    * `measure` runs only when no reusable or running walk exists; its signal stops the walk. A read
    * with a `consumer` joins the walk under that name; one without keeps the walk to its end.
    */
-  read: (
-    measure: (signal: AbortSignal) => Promise<CodexHistoryDiskUsage>,
-    consumer?: string
-  ) => Promise<CodexHistoryDiskUsage>
+  read: (measure: (signal: AbortSignal) => Promise<T>, consumer?: Consumer) => Promise<T>
   /** That consumer stopped waiting; the running walk stops once no reader is left. */
-  release: (consumer: string) => void
+  release: (consumer: Consumer) => void
+  isRunning: () => boolean
   /** History shrank: the running walk is stopped and no later read returns one from before now. */
   forget: () => void
 }
 
-type InFlight = {
-  walk: Promise<CodexHistoryDiskUsage>
+type InFlight<T> = {
+  walk: Promise<T>
   abort: AbortController
-  consumers: Set<string>
+  consumers: Set<Consumer>
   /** A read that named no consumer, so nothing can release it. */
   held: boolean
 }
 
 /** One walk at a time, reused for `reuseMs`, stopped by a deletion or when its last reader leaves. */
-export function createCodexHistoryDiskUsageReader(
+export function createSharedCancellableReader<T>(
   reuseMs: number,
   now: () => number = Date.now
-): CodexHistoryDiskUsageReader {
-  let last: { usage: CodexHistoryDiskUsage; at: number } | null = null
-  let inFlight: InFlight | null = null
+): SharedCancellableReader<T> {
+  let last: { usage: T; at: number } | null = null
+  let inFlight: InFlight<T> | null = null
   const stop = (): void => {
     inFlight?.abort.abort()
     inFlight = null
   }
-  const join = (running: InFlight, consumer: string | undefined): void => {
+  const join = (running: InFlight<T>, consumer: Consumer | undefined): void => {
     if (consumer) {
       running.consumers.add(consumer)
     } else {
@@ -42,6 +40,7 @@ export function createCodexHistoryDiskUsageReader(
     }
   }
   return {
+    isRunning: () => inFlight !== null,
     read: (measure, consumer) => {
       if (last && now() - last.at < reuseMs) {
         return Promise.resolve(last.usage)
@@ -53,7 +52,7 @@ export function createCodexHistoryDiskUsageReader(
       const abort = new AbortController()
       const walk = measure(abort.signal)
         .then((usage) => {
-          if (!abort.signal.aborted) {
+          if (reuseMs > 0 && !abort.signal.aborted) {
             last = { usage, at: now() }
           }
           return usage

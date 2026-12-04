@@ -13,7 +13,7 @@ import type {
   CodexHistoryDiskUsageWorkerRequest,
   CodexHistoryDiskUsageWorkerResponse
 } from './codex-history-disk-usage-worker-protocol'
-import { createCodexHistoryDiskUsageReader } from './codex-history-disk-usage-reader'
+import { createSharedCancellableReader } from '../../../../shared/concurrency/shared-cancellable-reader'
 import { withTimeoutResult } from '../../../../shared/concurrency/promise-timeout-fallback'
 
 const WORKER_FILENAME = 'codex-history-disk-usage-worker-entry.js'
@@ -131,7 +131,7 @@ async function measure(
   return response.usage
 }
 
-const reader = createCodexHistoryDiskUsageReader(REUSE_MS)
+const reader = createSharedCancellableReader<CodexHistoryDiskUsage>(REUSE_MS)
 
 /** Orca deleted rollouts: the next read walks again. */
 export function forgetCodexHistoryDiskUsage(): void {
