@@ -7,7 +7,15 @@ import '../../orchestration/db/attempt-outcome-projection'
 import { createRootDispatch } from '../../orchestration/db/root-dispatch-test-fixture'
 import { stopReportId } from '../../orchestration/workers/turn-stops/worker-turn-stop-report'
 import { parseRelayedMessage } from '../../orchestration/legacy-remote-home/federation-sync-message'
-import type { TerminalModelWait } from '../../../agent-hooks/server/server-model-wait'
+import {
+  TERMINAL_MODEL_WAIT_MS,
+  type TerminalModelWait
+} from '../../../agent-hooks/server/server-model-wait'
+import { AgentHookServer } from '../../../agent-hooks/server/agent-hook-server'
+import { createHookListenerState } from '../../../../shared/agent-hook-listener/listener-state'
+import { normalizeHookPayload } from '../../../../shared/agent-hook-listener/normalization/normalize-hook-payload'
+import { buildCachedPaneReplayEnvelope } from '../../../../wsl-guest/agent-hooks/status/agent-hook-cached-pane-status'
+import { buildRelayHookEnvelope } from '../../../../wsl-guest/agent-hooks/publication/agent-hook-envelope-build'
 import {
   readWorkerModelWaitStall,
   workerModelWaitStallCount
@@ -82,6 +90,7 @@ function observer(
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the observer reads only the fields set here.
   return Object.assign(Object.create(RuntimeTerminalWorkerModelWait.prototype), {
     _orchestrationDb: store,
+    ptysById: new Map(),
     workerTurnStopReportDeps: {
       getDb: () => store,
       isWaitingForMail: () => false,
@@ -171,6 +180,209 @@ function pairedRoute(store: OrchestrationDb): { dispatchId: string; taskId: stri
   store.recordRemoteAttachmentStage({ dispatchId, stage: 'input_accepted', state: 'ready' })
   return { dispatchId, taskId }
 }
+
+const RELAY = 'wsl:Ubuntu'
+const PROMPT = '33333333-3333-4333-8333-333333333333'
+const RUNNING_TOOL = ['⏺ Bash(sleep 700)', '  ⎿  Running… (10m 15s · timeout 15m)', '❯', FOOTER]
+const SILENT_MODEL = ['✻ Waiting for API response…', '❯', FOOTER]
+
+function relayWatch(runtime: RuntimeTerminalWorkerModelWait) {
+  const server = new AgentHookServer()
+  const guest = createHookListenerState()
+  server.setTerminalPaneLifecycle({
+    ownsProcess: () => true,
+    isStopping: () => false,
+    isReversibleStop: () => false,
+    isPlaced: () => true,
+    modelWaitElapsed: (paneKey, wait) => runtime.observeWorkerModelWait(paneKey, wait)
+  })
+  server.beginRemoteRelaySession(RELAY)
+  return {
+    server,
+    hook(name: string, fields: Record<string, unknown> = {}, replay = false) {
+      const event = normalizeHookPayload(
+        guest,
+        'claude',
+        {
+          paneKey: PANE,
+          tabId: 'tab_worker',
+          payload: {
+            session_id: 'lead',
+            prompt_id: PROMPT,
+            hook_event_name: name,
+            ...(name === 'UserPromptSubmit' && { prompt: 'Check the build' }),
+            ...(name === 'PreToolUse' && {
+              tool_name: 'Bash',
+              tool_use_id: 'tool-1',
+              tool_input: { command: 'sleep 700' }
+            }),
+            ...fields
+          }
+        },
+        'production'
+      )
+      if (!event) {
+        throw new Error(`Claude did not normalize ${name}`)
+      }
+      server.ingestRemote(
+        replay
+          ? buildCachedPaneReplayEnvelope({ event, meta: { source: 'claude' } })
+          : buildRelayHookEnvelope(event, 'claude'),
+        RELAY
+      )
+    }
+  }
+}
+
+describe('Claude hook reconnect and the terminal stall watchdog', () => {
+  it('checks the live screen when a cached tool start fills the gap in the hook stream', async () => {
+    db = new OrchestrationDb(':memory:')
+    const { runId, dispatchId } = localRoute(db)
+    const screen = [...RUNNING_TOOL]
+    const { server, hook } = relayWatch(observer(db, screen))
+    hook('UserPromptSubmit')
+    server.beginRemoteRelaySession(RELAY)
+    hook('PreToolUse', {}, true)
+
+    await vi.advanceTimersByTimeAsync(TERMINAL_MODEL_WAIT_MS + LOOKS_MS / 2)
+    screen[1] = '  ⎿  Running… (10m 35s · timeout 15m)'
+    await vi.advanceTimersByTimeAsync(LOOKS_MS / 2)
+
+    expect(readWorkerModelWaitStall(dispatchId)).toBeUndefined()
+    expect(db.getUnreadRunMailbox(runId, 100, ['escalation'])).toHaveLength(0)
+    server.clearPaneState(PANE)
+  })
+
+  it('does not let a nested session replay defer the parent’s stall', async () => {
+    db = new OrchestrationDb(':memory:')
+    const { dispatchId } = localRoute(db)
+    const { server, hook } = relayWatch(observer(db, SILENT_MODEL))
+    hook('UserPromptSubmit')
+    hook('PreToolUse', { session_id: 'nested' }, true)
+
+    await vi.advanceTimersByTimeAsync(TERMINAL_MODEL_WAIT_MS + LOOKS_MS)
+
+    expect(readWorkerModelWaitStall(dispatchId)).toBeDefined()
+    server.clearPaneState(PANE)
+  })
+
+  it('does not reopen a settled turn on replay', async () => {
+    db = new OrchestrationDb(':memory:')
+    const { dispatchId } = localRoute(db)
+    const { server, hook } = relayWatch(observer(db, SILENT_MODEL))
+    hook('UserPromptSubmit')
+    hook('Stop')
+    hook('PreToolUse', {}, true)
+
+    await vi.advanceTimersByTimeAsync(2 * (TERMINAL_MODEL_WAIT_MS + LOOKS_MS))
+
+    expect(readWorkerModelWaitStall(dispatchId)).toBeUndefined()
+    server.clearPaneState(PANE)
+  })
+
+  for (const reconnect of [false, true]) {
+    it(`reports silence with a stranded batch tool (${reconnect ? 'reconnect' : 'same link'})`, async () => {
+      db = new OrchestrationDb(':memory:')
+      const { dispatchId } = localRoute(db)
+      const screen = [...RUNNING_TOOL.slice(0, 2), ...SILENT_MODEL]
+      const { server, hook } = relayWatch(observer(db, screen))
+      hook('UserPromptSubmit')
+      hook('PostToolBatch')
+      hook('PreToolUse')
+      if (reconnect) {
+        server.beginRemoteRelaySession(RELAY)
+      }
+
+      await vi.advanceTimersByTimeAsync(TERMINAL_MODEL_WAIT_MS + LOOKS_MS)
+      expect(readWorkerModelWaitStall(dispatchId)).toBeUndefined()
+      if (reconnect) {
+        hook('PreToolUse', {}, true)
+        for (let elapsed = 0; elapsed < TERMINAL_MODEL_WAIT_MS + LOOKS_MS; elapsed += 20_000) {
+          server.beginRemoteRelaySession(RELAY)
+          await vi.advanceTimersByTimeAsync(20_000)
+        }
+      } else {
+        await vi.advanceTimersByTimeAsync(TERMINAL_MODEL_WAIT_MS + LOOKS_MS)
+      }
+
+      expect(readWorkerModelWaitStall(dispatchId)).toBeDefined()
+      server.clearPaneState(PANE)
+    })
+  }
+
+  it('watches a new turn when startup only replays its latest tool hook', async () => {
+    db = new OrchestrationDb(':memory:')
+    const { dispatchId } = localRoute(db)
+    const { server, hook } = relayWatch(observer(db, SILENT_MODEL))
+    hook('UserPromptSubmit')
+    hook('Stop')
+    server.beginRemoteRelaySession(RELAY)
+    hook('PreToolUse', { prompt_id: '44444444-4444-4444-8444-444444444444' }, true)
+
+    await vi.advanceTimersByTimeAsync(2 * (TERMINAL_MODEL_WAIT_MS + LOOKS_MS))
+
+    expect(readWorkerModelWaitStall(dispatchId)).toBeDefined()
+    server.clearPaneState(PANE)
+  })
+
+  it('keeps a new turn’s recorded stall through an older turn’s delayed live tool end', async () => {
+    db = new OrchestrationDb(':memory:')
+    const { dispatchId } = localRoute(db)
+    const { server, hook } = relayWatch(observer(db, SILENT_MODEL))
+    hook('UserPromptSubmit')
+    hook('Stop')
+    hook('UserPromptSubmit', { prompt_id: '44444444-4444-4444-8444-444444444444' })
+    await vi.advanceTimersByTimeAsync(TERMINAL_MODEL_WAIT_MS + LOOKS_MS)
+    expect(readWorkerModelWaitStall(dispatchId)).toBeDefined()
+
+    server.beginRemoteRelaySession(RELAY)
+    hook('PostToolUse', { tool_name: 'Bash', tool_use_id: 'tool-1' })
+
+    expect(readWorkerModelWaitStall(dispatchId)).toBeDefined()
+    server.clearPaneState(PANE)
+  })
+
+  it('rests when the reconnect cache restores an unanswered question', async () => {
+    db = new OrchestrationDb(':memory:')
+    const { dispatchId } = localRoute(db)
+    const { server, hook } = relayWatch(observer(db, ['Which approach?', '❯ Option one']))
+    hook('UserPromptSubmit')
+    server.beginRemoteRelaySession(RELAY)
+    hook(
+      'PreToolUse',
+      {
+        tool_name: 'AskUserQuestion',
+        tool_input: {
+          questions: [{ question: 'Which approach?', options: [{ label: 'Option one' }] }]
+        }
+      },
+      true
+    )
+    await vi.advanceTimersByTimeAsync(3 * (TERMINAL_MODEL_WAIT_MS + LOOKS_MS))
+
+    expect(readWorkerModelWaitStall(dispatchId)).toBeUndefined()
+    server.clearPaneState(PANE)
+  })
+
+  it('clears a recorded stall after a replayed Stop only once live terminal evidence confirms it', async () => {
+    db = new OrchestrationDb(':memory:')
+    const { dispatchId } = localRoute(db)
+    const screen = [...SILENT_MODEL]
+    const { server, hook } = relayWatch(observer(db, screen))
+    hook('UserPromptSubmit')
+    await vi.advanceTimersByTimeAsync(TERMINAL_MODEL_WAIT_MS + LOOKS_MS)
+    expect(readWorkerModelWaitStall(dispatchId)).toBeDefined()
+    server.beginRemoteRelaySession(RELAY)
+    hook('Stop', {}, true)
+    expect(readWorkerModelWaitStall(dispatchId)).toBeDefined()
+
+    screen[0] = '✻ Cooked for 10m · done 1:31 AM'
+    await vi.advanceTimersByTimeAsync(TERMINAL_MODEL_WAIT_MS + LOOKS_MS)
+
+    expect(readWorkerModelWaitStall(dispatchId)).toBeUndefined()
+    server.clearPaneState(PANE)
+  })
+})
 
 describe('a terminal Claude worker waiting on its model', () => {
   for (const frame of FRAMES) {

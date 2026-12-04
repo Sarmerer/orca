@@ -298,7 +298,7 @@ export abstract class AgentHookServerIngestRemote extends AgentHookServerIngestS
             tasks.delete(paneKey)
           }
         }
-        this.observeRemoteModelWaitHook(event)
+        this.observeRemoteModelWaitHook(event, previousStatus)
       },
       'hook',
       typeof age === 'number' ? Math.max(0, Date.now() - age) : undefined

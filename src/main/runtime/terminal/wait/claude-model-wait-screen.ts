@@ -10,6 +10,7 @@ const DOT_CONTINUATION_RE = /^\s*\u00B7\s+\S/u
 const ACTIVE_STATUS_RE = /\u2026|\.\.\.|waiting for|will retry|retrying/iu
 const FOOTER_RE = /esc to interrupt|shift\+tab to cycle/i
 const TOOL_RUNNING_RE = /\u23BF\s+Running\u2026/u
+const TOOL_ELAPSED_RE = /^\s*\u23BF\s+Running\u2026\s*\(((?:\d+[hms]\s*)+)/u
 // A retry's countdown, should a Claude draw it as a status row below its spinner: it ticks while
 // nothing arrives. Only such a row: a reply may use the same words.
 const RETRY_COUNTDOWN_RE = /^\s*\u23BF\s.*(?:retrying in \d+|attempt \d+\/\d+)/iu
@@ -161,4 +162,19 @@ export function claudeCompactingOnScreen(lines: readonly string[]): boolean {
 
 export function claudeToolRunsOnScreen(lines: readonly string[]): boolean {
   return lines.some((line) => TOOL_RUNNING_RE.test(line))
+}
+
+/** A historical Running row can survive in scrollback. Only a changing clock proves live tool time. */
+export function claudeToolClockAdvanced(
+  before: readonly string[],
+  after: readonly string[]
+): boolean {
+  const previous = latestToolClock(before)
+  const current = latestToolClock(after)
+  return previous !== undefined && current !== undefined && previous !== current
+}
+
+function latestToolClock(lines: readonly string[]): string | undefined {
+  const row = linesAboveComposer(lines).findLast((line) => TOOL_ELAPSED_RE.test(line))
+  return row ? TOOL_ELAPSED_RE.exec(row)?.[1] : undefined
 }

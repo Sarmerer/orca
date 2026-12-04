@@ -1,8 +1,10 @@
 import { RuntimePtyExitWorkerObservation } from './pty-exit-worker-observation'
 import type { TerminalModelWait } from '../../../agent-hooks/server/server-model-wait'
+import { hasExplicitIdleTitle } from '../wait/tui-idle-evidence'
 import {
   claudeCompactingOnScreen,
   claudeReplyScreen,
+  claudeToolClockAdvanced,
   claudeToolRunsOnScreen,
   claudeTurnDoneOnScreen
 } from '../wait/claude-model-wait-screen'
@@ -35,11 +37,28 @@ export abstract class RuntimeTerminalWorkerModelWait extends RuntimePtyExitWorke
     if (!handle || !ptyId || !this.modelWaitTarget(handle, paneKey)) {
       return false
     }
+    if (wait.endedOnScreen) {
+      const pty = this.ptysById.get(ptyId)
+      const freshIdleTitle =
+        pty && (pty.lastOscTitleEpochMs ?? 0) >= wait.since && hasExplicitIdleTitle(pty)
+      const screen = freshIdleTitle ? null : this.readLiveTerminalLogicalScreenLines(ptyId)
+      if (
+        wait.stillWaiting() &&
+        (freshIdleTitle || (screen && claudeTurnDoneOnScreen(screen, { logical: true })))
+      ) {
+        this.clearObservedTerminalStall(handle, paneKey, wait)
+        wait.endedOnScreen()
+      }
+      return true
+    }
     // Streaming only if both looks saw the reply grow: one redraw (Claude restarting a stalled
     // request redraws its status) changes the screen once, a reply keeps changing it.
     const looks: (readonly string[] | null)[] = [this.readLiveTerminalLogicalScreenLines(ptyId)]
     for (let look = 1; look < 3; look++) {
       await new Promise((resolve) => setTimeout(resolve, SCREEN_RECHECK_MS))
+      if (!wait.stillWaiting()) {
+        return true
+      }
       looks.push(this.readLiveTerminalLogicalScreenLines(ptyId))
     }
     const [first, middle, after] = looks
@@ -51,16 +70,17 @@ export abstract class RuntimeTerminalWorkerModelWait extends RuntimePtyExitWorke
       this.clearObservedTerminalStall(handle, paneKey, wait)
       return true
     }
-    // A hook during the look (a tool call that just arrived) restarted the stopwatch, and a turn
-    // Claude shows as done waits on nothing.
-    if (!wait.stillWaiting()) {
+    if (claudeTurnDoneOnScreen(after, { logical: true })) {
+      this.clearObservedTerminalStall(handle, paneKey, wait)
       return true
     }
     if (
-      claudeTurnDoneOnScreen(after, { logical: true }) ||
-      (wait.toolMaybeOpen && claudeToolRunsOnScreen(after))
+      wait.toolMaybeOpen &&
+      (wait.requireToolProgress
+        ? claudeToolClockAdvanced(middle, after)
+        : claudeToolRunsOnScreen(after))
     ) {
-      this.clearObservedTerminalStall(handle, paneKey, wait)
+      this.clearObservedTerminalStall(handle, paneKey, wait, true)
       return true
     }
     const currentTarget = this.modelWaitTarget(handle, paneKey)
@@ -75,6 +95,9 @@ export abstract class RuntimeTerminalWorkerModelWait extends RuntimePtyExitWorke
       changedFromBaseline(baseline, first, middle, after)
     ) {
       this.clearObservedTerminalStall(handle, paneKey, wait)
+      return true
+    }
+    if (wait.canReportSilence?.() === false) {
       return true
     }
     const toolReturnedAt = await toolReturnWithoutRequest(wait, after)
@@ -101,9 +124,10 @@ export abstract class RuntimeTerminalWorkerModelWait extends RuntimePtyExitWorke
   private clearObservedTerminalStall(
     handle: string,
     paneKey: string,
-    wait: TerminalModelWait
+    wait: TerminalModelWait,
+    runningTool = false
   ): void {
-    wait.toolSeenRunning()
+    wait.toolSeenRunning(runningTool)
     const target = this.modelWaitTarget(handle, paneKey)
     if (target) {
       const dispatchId = workerTurnStopDispatchId(target)
