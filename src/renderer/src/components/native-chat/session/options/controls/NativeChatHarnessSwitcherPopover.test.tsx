@@ -479,3 +479,75 @@ it('clears the search when Cancel returns the pane to the running agent', async 
   })
   expect(document.querySelector('[data-match]')).toBeNull()
 })
+
+it('leaves focus where the user moved it when a requested option renders late', async () => {
+  const request = { id: 'effort', consume: noop }
+  const view = render(<Harness onCommitRows={noop} entries={[]} pickerRequest={request} />)
+  const tab = screen.getAllByRole('tab')[0]
+  act(() => tab.focus())
+  await act(async () => {
+    view.rerender(
+      <Harness onCommitRows={noop} entries={[]} pickerRequest={request} lateOptions={[EFFORT]} />
+    )
+  })
+  expect(document.activeElement).toBe(tab)
+})
+
+it("keeps a staged chat-only level when a search result's agent defaults to the terminal", async () => {
+  const onSwitch = vi.fn()
+  const base = entry('codex', 'Codex')
+  const models = base.catalog.origin === 'probe' ? base.catalog.models : []
+  const terminalCodex: AgentPickerEntry = {
+    ...base,
+    surfaces: ['chat', 'terminal'],
+    defaultSurface: 'terminal',
+    catalog: {
+      origin: 'probe',
+      fetchedAt: 1,
+      models: models.map((model) => ({
+        ...model,
+        efforts: [{ value: 'high', label: 'High' }],
+        chatEfforts: [{ value: 'ultra', label: 'Ultra' }]
+      }))
+    }
+  }
+  render(
+    <Harness
+      onCommitRows={noop}
+      onSwitch={onSwitch}
+      entries={[ENTRIES[0], terminalCodex]}
+      picked={{ agent: 'codex', model: 'GPT-6.2-Sol', effort: 'ultra' }}
+    />
+  )
+  await act(async () => {
+    fireEvent.change(screen.getByPlaceholderText('Search all models and agents…'), {
+      target: { value: 'GPT-6.1 Terra' }
+    })
+  })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('option', { name: /GPT.*6\.1 Terra.*Codex/ }))
+  })
+  expect(onSwitch).toHaveBeenCalledWith(
+    'codex',
+    expect.objectContaining({ model: 'GPT-6.1 Terra', effort: 'ultra' })
+  )
+})
+
+it('drops a requested option when the picker closes before its control renders', async () => {
+  const request = { id: 'effort', consume: noop }
+  const view = render(<Harness onCommitRows={noop} entries={[]} pickerRequest={request} />)
+  const trigger = document.querySelector<HTMLElement>('[aria-expanded="true"]')
+  await act(async () => {
+    fireEvent.click(trigger!)
+  })
+  expect(document.querySelector('[data-agent-launch-picker]')).toBeNull()
+  await act(async () => {
+    fireEvent.click(trigger!)
+  })
+  await act(async () => {
+    view.rerender(
+      <Harness onCommitRows={noop} entries={[]} pickerRequest={request} lateOptions={[EFFORT]} />
+    )
+  })
+  expect(document.activeElement?.closest('[data-option-id="effort"]')).toBeNull()
+})

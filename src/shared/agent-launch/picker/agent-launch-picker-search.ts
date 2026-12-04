@@ -147,24 +147,39 @@ export function searchAgentPickerModels(
   if (!tokens(query).length) {
     return []
   }
-  // Named agents share the rows, so one wide catalog can't crowd out another named agent.
-  const namedEntries = filterAgentPickerEntries(entries, query).filter(
-    (entry) => entry.surfaces.length
-  )
-  const share = Math.ceil(limit / Math.max(1, namedEntries.length))
-  const named: AgentPickerSetup[] = []
-  for (const entry of namedEntries) {
-    let taken = 0
-    for (const model of agentPickerModels(entry)) {
-      if (taken >= share || named.length >= limit) {
-        break
+  // Named agents share the rows evenly (one each in turn), so a wide catalog can't crowd out another.
+  const lists = filterAgentPickerEntries(entries, query)
+    .filter((entry) => entry.surfaces.length)
+    .map((entry) => {
+      const models: AgentPickerModel[] = []
+      for (const model of agentPickerModels(entry)) {
+        if (models.length >= limit) {
+          break
+        }
+        if (!model.hidden) {
+          models.push(model)
+        }
       }
-      if (!model.hidden) {
-        named.push({ entry, model, choices: { model: model.id }, label: model.label })
-        taken += 1
+      return { entry, models, taken: 0 }
+    })
+  let total = 0
+  for (
+    let round = 0;
+    total < limit && lists.some((list) => list.taken < list.models.length);
+    round++
+  ) {
+    for (const list of lists) {
+      if (total < limit && list.taken < list.models.length) {
+        list.taken += 1
+        total += 1
       }
     }
   }
+  const named: AgentPickerSetup[] = lists.flatMap(({ entry, models, taken }) =>
+    models
+      .slice(0, taken)
+      .map((model) => ({ entry, model, choices: { model: model.id }, label: model.label }))
+  )
   if (named.length >= limit) {
     return named
   }

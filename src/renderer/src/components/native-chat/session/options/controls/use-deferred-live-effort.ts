@@ -8,14 +8,14 @@ type DeferredLiveEffort = { model: string; effort: string; written: boolean }
 
 /**
  * A level picked together with a model the live session hasn't switched to yet. The session
- * publishes that model's levels with it, so the level is set once they offer it.
+ * publishes that model's levels with it, so the level is set once they offer it. The latest pick wins.
  */
 export function useDeferredLiveEffort(
   model: SessionOptionDescriptor,
   options: readonly SessionOptionDescriptor[],
   pendingIds: ReadonlySet<string>,
   set: (descriptor: SessionOptionDescriptor, value: SessionOptionValue) => void
-): (model: string, effort: string) => void {
+): (model: string | null, effort?: string) => void {
   // A ref, not state: nothing renders from it, and it settles only as the session reports back.
   const deferred = useRef<DeferredLiveEffort | null>(null)
   useEffect(() => {
@@ -49,7 +49,8 @@ export function useDeferredLiveEffort(
       set(effort, waiting.effort)
     }
   }, [model, options, pendingIds, set])
-  return useCallback((nextModel: string, effort: string) => {
-    deferred.current = { model: nextModel, effort, written: false }
+  // Null cancels: any later model or level pick replaces a level still waiting.
+  return useCallback((nextModel: string | null, effort?: string) => {
+    deferred.current = nextModel && effort ? { model: nextModel, effort, written: false } : null
   }, [])
 }

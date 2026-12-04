@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { AgentPickerEntry } from '../../../../../../../shared/agent-launch/picker/agent-launch-picker'
+import { agentPickerModels } from '../../../../../../../shared/agent-launch/picker/agent-launch-picker-catalog'
 
 /** The agents each picker last showed, so reopening shows them at once while fresh ones load. */
 type LastShownEntries = { entries: AgentPickerEntry[]; scope: string }
@@ -31,8 +32,12 @@ export function withLastShownEntries(
   last: LastShownEntries | undefined
 ): AgentPickerEntry[] {
   if (!live) {
-    // Why unread: the catalog scope isn't known yet, so a re-paired host's old models never show.
-    return (last?.entries ?? []).map((entry) => ({ ...entry, catalogRead: 'pending' }))
+    // Why without their models: the catalog scope isn't known yet, so a re-paired host's old ones never show.
+    return (last?.entries ?? []).map((entry) => ({
+      ...entry,
+      catalog: { origin: 'unknown' },
+      catalogRead: 'pending'
+    }))
   }
   if (!last || last.scope !== scope) {
     return live
@@ -53,6 +58,20 @@ export function lastShownEntriesFor(key: string): LastShownEntries | undefined {
 /** The shown agent's models are not read yet, so its list would show only stand-in rows. */
 export function catalogUnread(entry: AgentPickerEntry | null): boolean {
   return entry !== null && (entry.catalogRead === undefined || entry.catalogRead === 'pending')
+}
+
+/**
+ * Whether the live chat opens on its session's own models: its catalog isn't usable yet (agents
+ * loading, models unread, built-in stand-ins, or none). Kept for the open so typed search survives.
+ */
+export function opensOnSessionList(pending: boolean, entry: AgentPickerEntry | null): boolean {
+  return (
+    pending ||
+    !entry ||
+    catalogUnread(entry) ||
+    entry.catalog.origin === 'unknown' ||
+    agentPickerModels(entry).length === 0
+  )
 }
 
 /** Short enough to stay inside the open fade; a picker ready by then opens without a loading frame. */
@@ -83,4 +102,15 @@ export function useHarnessSwitcherOpening(loading: boolean): HarnessSwitcherOpen
     return 'ready'
   }
   return elapsed === 'start' ? 'hidden' : 'loading'
+}
+
+/** The search query shared by a pane's input and the rail; a pane change clears it with the input. */
+export function usePaneSearchQuery(pane: string | null): [string, (query: string) => void] {
+  const [query, setQuery] = useState('')
+  const [queryPane, setQueryPane] = useState(pane)
+  if (queryPane !== pane) {
+    setQueryPane(pane)
+    setQuery('')
+  }
+  return [query, setQuery]
 }

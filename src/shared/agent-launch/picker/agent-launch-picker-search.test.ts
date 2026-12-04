@@ -30,7 +30,10 @@ it('highlights the words search matched, however the query is punctuated', () =>
 })
 
 it('bounds a named agent search however wide its catalog', () => {
-  const entry = (models: number, agent: 'codex' | 'opencode' = 'codex'): AgentPickerEntry => ({
+  const entry = (
+    models: number,
+    agent: 'codex' | 'opencode' | 'claude' = 'codex'
+  ): AgentPickerEntry => ({
     agent,
     label: `Wide ${agent}`,
     rows: [],
@@ -59,4 +62,11 @@ it('bounds a named agent search however wide its catalog', () => {
   // Two named agents share the rows, so the narrow one isn't crowded out.
   const both = searchAgentPickerModels([entry(2000), entry(5, 'opencode')], 'wide')
   expect(both.filter((row) => row.entry.agent === 'opencode')).toHaveLength(5)
+  // Every named agent gets a row before any gets a second.
+  const three = searchAgentPickerModels(
+    [entry(10), entry(10, 'opencode'), entry(10, 'claude')],
+    'wide',
+    4
+  )
+  expect(new Set(three.map((row) => row.entry.agent)).size).toBe(3)
 })

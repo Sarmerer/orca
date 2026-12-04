@@ -1,4 +1,8 @@
-import type { AgentPickerModel } from '../../../../../../../shared/agent-launch/picker/agent-launch-picker'
+import type {
+  AgentPickerEntry,
+  AgentPickerModel
+} from '../../../../../../../shared/agent-launch/picker/agent-launch-picker'
+import { agentPickerModels } from '../../../../../../../shared/agent-launch/picker/agent-launch-picker-catalog'
 import type {
   SessionOptionDescriptor,
   SessionOptionValue
@@ -11,8 +15,11 @@ import type {
 export function mergeStagedSearchPick(
   staged: Readonly<Record<string, string>> | undefined,
   picked: Readonly<Record<string, string>>,
-  model: Pick<AgentPickerModel, 'efforts' | 'chatEfforts'>
+  entry: AgentPickerEntry,
+  result: AgentPickerModel
 ): Record<string, string> {
+  // Its chat levels: a result read for another surface leaves out chat-only ones.
+  const model = agentPickerModels(entry, 'chat').find((m) => m.id === result.id) ?? result
   const merged = { ...staged, ...picked }
   // Chat-only levels (Claude's Ultracode) count: the switch lands in a chat.
   const offered = [...model.efforts, ...(model.chatEfforts ?? [])]
@@ -32,14 +39,17 @@ export function applyLiveSearchPick(
   model: SessionOptionDescriptor,
   options: readonly SessionOptionDescriptor[],
   setLiveOption: (descriptor: SessionOptionDescriptor, value: SessionOptionValue) => void,
-  deferEffort?: (model: string, effort: string) => void
+  /** A model write still on its way: the shown model is optimistic, its levels not yet reported. */
+  modelPending: boolean,
+  deferEffort?: (model: string | null, effort?: string) => void
 ): void {
   const effort = options.find((option) => option.id === 'effort')
   const offered =
     effort?.kind.type === 'select' &&
     effort.kind.choices.some((choice) => choice.value === picked.effort)
   const switchesModel =
-    picked.model && picked.model !== (model.fallbackModel ?? model.kind.currentValue)
+    modelPending ||
+    (picked.model && picked.model !== (model.fallbackModel ?? model.kind.currentValue))
   if (picked.model) {
     setLiveOption(model, picked.model)
   }

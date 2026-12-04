@@ -24,6 +24,7 @@ import {
 import { sayNativeChatSessionOptionTranslated as say } from './native-chat-session-option-labels-text'
 import {
   requestedOptionControl,
+  useOptionPickerRequest,
   type NativeChatOptionPickerRequest
 } from './native-chat-option-picker-request'
 import { runSessionOptionSurfaceCall } from './native-chat-session-option-surface-call'
@@ -122,16 +123,13 @@ function SessionOptionPopover(props: {
     )
   // Why here: this unmounts with the pill, so a picker that went away comes back closed.
   const [open, setOpen] = useState(Boolean(props.defaultOpen))
-  const [seenRequest, setSeenRequest] = useState<NativeChatOptionPickerRequest | null>(null)
-  // The option a slash command asked for, focused in place of the search by that opening only.
-  const [requestedOptionId, setRequestedOptionId] = useState<string | null>(null)
-  if (props.request !== seenRequest) {
-    setSeenRequest(props.request)
-    if (props.request && canOpen) {
-      setOpen(true)
-      setRequestedOptionId(props.request.id === model.id ? null : props.request.id)
-    }
-  }
+  const [requestedOptionId, setRequestedOptionId] = useOptionPickerRequest(
+    props.request,
+    canOpen,
+    model.id,
+    open,
+    setOpen
+  )
   const wasOpen = useRef(false)
   useEffect(() => {
     if (open && !wasOpen.current) {
@@ -261,16 +259,17 @@ function SessionOptionPopover(props: {
         }
         onOpenAutoFocus={(event) => {
           const content = event.currentTarget
-          const optionId = requestedOptionId
           // The switcher focuses a requested option itself once its controls render.
-          if (harnessSwitch && optionId) {
+          if (harnessSwitch && requestedOptionId) {
             return event.preventDefault()
           }
           setRequestedOptionId(null)
           if (!(content instanceof HTMLElement)) {
             return
           }
-          const control = optionId ? requestedOptionControl(content, optionId) : null
+          const control = requestedOptionId
+            ? requestedOptionControl(content, requestedOptionId)
+            : null
           if (control) {
             event.preventDefault()
             control.focus()

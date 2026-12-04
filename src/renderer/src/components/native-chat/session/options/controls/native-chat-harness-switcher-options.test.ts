@@ -4,7 +4,7 @@ import {
   commitHarnessRailPick,
   harnessRailPick
 } from './native-chat-harness-switcher-options'
-import { mergeStagedSearchPick } from './native-chat-harness-search-pick'
+import { applyLiveSearchPick, mergeStagedSearchPick } from './native-chat-harness-search-pick'
 import type { AgentPickerEntry } from '../../../../../../../shared/agent-launch/picker/agent-launch-picker'
 
 const entry = (agent: 'claude' | 'codex', chat: boolean): AgentPickerEntry => ({
@@ -82,32 +82,67 @@ it('switches once per pick: picking the agent it already switched to calls nothi
   expect(notePick).toHaveBeenCalledTimes(1)
 })
 
-it("drops a staged level the search result's model doesn't offer, and keeps one it does", () => {
-  const staged = { model: 'gpt-5.6-sol', effort: 'ultra' }
-  const efforts = (...values: string[]) => ({
-    efforts: values.map((value) => ({ value, label: value }))
-  })
-  expect(mergeStagedSearchPick(staged, { model: 'gpt-5.5' }, efforts('high', 'xhigh'))).toEqual({
-    model: 'gpt-5.5'
-  })
-  expect(mergeStagedSearchPick(staged, { model: 'gpt-5.7' }, efforts('high', 'ultra'))).toEqual({
-    model: 'gpt-5.7',
-    effort: 'ultra'
-  })
-  expect(
-    mergeStagedSearchPick(staged, { model: 'gpt-5.5', effort: 'high' }, efforts('high'))
-  ).toEqual({ model: 'gpt-5.5', effort: 'high' })
+// Ids no catalog lists, so each result model stands for itself.
+const result = (id: string, efforts: string[], chatEfforts: string[] = []) => ({
+  id,
+  label: id,
+  isDefault: false,
+  efforts: efforts.map((value) => ({ value, label: value })),
+  chatEfforts: chatEfforts.map((value) => ({ value, label: value }))
 })
 
-it('keeps a staged chat-only level the result model offers in chat', () => {
+it("drops a staged level the search result's model doesn't offer, and keeps one it does", () => {
+  const staged = { model: 'test-sol', effort: 'ultra' }
+  const codex = entry('codex', true)
+  expect(
+    mergeStagedSearchPick(staged, { model: 'test-a' }, codex, result('test-a', ['high', 'xhigh']))
+  ).toEqual({ model: 'test-a' })
+  expect(
+    mergeStagedSearchPick(staged, { model: 'test-b' }, codex, result('test-b', ['high', 'ultra']))
+  ).toEqual({ model: 'test-b', effort: 'ultra' })
   expect(
     mergeStagedSearchPick(
-      { model: 'opus', effort: 'ultracode' },
-      { model: 'opus-5.5' },
-      {
-        efforts: [{ value: 'high', label: 'High' }],
-        chatEfforts: [{ value: 'ultracode', label: 'Ultracode' }]
-      }
+      staged,
+      { model: 'test-a', effort: 'high' },
+      codex,
+      result('test-a', ['high'])
     )
-  ).toEqual({ model: 'opus-5.5', effort: 'ultracode' })
+  ).toEqual({ model: 'test-a', effort: 'high' })
+  // A chat-only level counts: the switch lands in a chat.
+  expect(
+    mergeStagedSearchPick(
+      { model: 'test-opus', effort: 'ultracode' },
+      { model: 'test-opus-2' },
+      entry('claude', true),
+      result('test-opus-2', ['high'], ['ultracode'])
+    )
+  ).toEqual({ model: 'test-opus-2', effort: 'ultracode' })
+})
+
+it('waits for a level while the model write is pending, even when the optimistic model matches', () => {
+  const set = vi.fn()
+  const defer = vi.fn()
+  const descriptor = (id: string, current: string, values: string[]) => ({
+    id,
+    label: id,
+    transport: 'agent-session' as const,
+    settable: true,
+    valueSource: 'reported' as const,
+    kind: {
+      type: 'select' as const,
+      currentValue: current,
+      choices: values.map((value) => ({ value, label: value }))
+    }
+  })
+  const effort = descriptor('effort', 'medium', ['low', 'medium', 'high'])
+  applyLiveSearchPick(
+    { model: 'sonnet', effort: 'high' },
+    descriptor('model', 'sonnet', ['opus', 'sonnet']),
+    [effort],
+    set,
+    true,
+    defer
+  )
+  expect(set).not.toHaveBeenCalledWith(effort, 'high')
+  expect(defer).toHaveBeenCalledWith('sonnet', 'high')
 })
