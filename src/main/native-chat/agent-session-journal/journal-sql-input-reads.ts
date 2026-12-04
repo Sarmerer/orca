@@ -22,6 +22,7 @@ import {
   journalDomainUnsettledInputs
 } from './journal-domain-input-populations'
 import { journalDomainStoppedHistoryInputs } from './journal-domain-stopped-inputs'
+import { readJournalDomainEarliestAcceptedOperationSequence } from './journal-domain-send-and-prompt-reads'
 import type { AgentJournalSubmission } from '../../../shared/agent-session/journal/agent-session-journal-types'
 
 /** Named current-row reads run synchronously inside the caller's ready physical-epoch snapshot. */
@@ -110,6 +111,16 @@ function readInput(
       }
     case 'newest-turn':
       return { kind: operation.kind, turn: journalDomainNewestTurn(scope) }
+    case 'earlier-operations':
+      return {
+        kind: operation.kind,
+        earliestSequence: readJournalDomainEarliestAcceptedOperationSequence(
+          scope,
+          operation.operationIds,
+          operation.beforeSequence,
+          operation.epoch
+        )
+      }
     case 'submission-at': {
       const row = scope.db
         .prepare(`SELECT payload_json FROM journal_submission_attempts
@@ -157,9 +168,8 @@ function readInput(
       }
     case 'submission-with-tag': {
       const row = scope.db
-        .prepare(`SELECT message_id FROM journal_submission_attempts
-        WHERE session_id=? AND epoch=? AND current=1 AND dispatch_state<>'rejected'
-          AND fingerprint=? AND substr(message_id, 15, 16)=?
+        .prepare(`SELECT message_id FROM journal_submission_tags
+        WHERE session_id=? AND epoch=? AND fingerprint=? AND tag=?
         LIMIT 1`)
         .get(...scope.prefix, operation.fingerprint, operation.tag)
       return {

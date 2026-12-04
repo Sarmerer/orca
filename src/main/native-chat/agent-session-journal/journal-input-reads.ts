@@ -33,6 +33,12 @@ export type JournalInputSingleRead =
   | { kind: 'stopped-history-inputs'; excluding: string; afterSequence?: number }
   | { kind: 'submission-with-tag'; fingerprint: string; tag: string }
   | { kind: 'newest-turn' }
+  | {
+      kind: 'earlier-operations'
+      operationIds: readonly string[]
+      beforeSequence: number
+      epoch?: string
+    }
 
 /** A batch answers several reads from one snapshot, for a consumer that needs them coherent. */
 export type JournalInputRead =
@@ -70,6 +76,7 @@ export type JournalInputSingleReadResult =
   | { kind: 'sent-after' | 'accepted-after' | 'signed-out-at'; answer: boolean }
   | { kind: 'submission-with-tag'; messageId: string | null }
   | { kind: 'newest-turn'; turn: AgentJournalTurnLifecycle | null }
+  | { kind: 'earlier-operations'; earliestSequence: number | null }
 
 export type JournalInputReadResult =
   | JournalInputSingleReadResult
@@ -195,6 +202,9 @@ function answerSingle(
         if (
           entry.payloadFingerprint === operation.fingerprint &&
           entry.dispatchState !== 'rejected' &&
+          entry.origin === 'host' &&
+          entry.clientMessageId.length === 46 &&
+          entry.clientMessageId[13] === '-' &&
           entry.clientMessageId.slice(14, 30) === operation.tag
         ) {
           messageId = entry.clientMessageId
@@ -208,5 +218,7 @@ function answerSingle(
         kind: operation.kind,
         turn: readAgentJournalTurn(plain(order.newestTurn.read())?.body)
       }
+    case 'earlier-operations':
+      return { kind: operation.kind, earliestSequence: null }
   }
 }

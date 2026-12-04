@@ -176,10 +176,25 @@ async function attemptAutoContinue(
     expectedRuntimeFence,
     body: CONTINUE_BODY
   })
+  const assertLiveDispatchAndFence = () => {
+    const latestRecord = host.deps.store.getRecord(sessionId)
+    if (
+      !latestRecord ||
+      !isUsageLimitChatOpen(host.deps.store, sessionId) ||
+      !isDispatchCurrent()
+    ) {
+      throw new RestartContinuationSupersededError()
+    }
+    if (latestRecord.lease.runtimeFence !== expectedRuntimeFence) {
+      throw new FenceChangedError()
+    }
+  }
   try {
     const result = await host.send(AUTO_CONTINUE_CALLER, {
       ...mutation,
       continuation: true,
+      // Re-checked inside the journal admission write, right before commit, after any host context reads.
+      admitting: assertLiveDispatchAndFence,
       beforeRun: async (journal) => {
         const currentRecord = host.deps.store.getRecord(sessionId)
         if (
@@ -201,13 +216,13 @@ async function attemptAutoContinue(
           fingerprint: continueFingerprint,
           tag: dispatchHex
         })
+        if (!isDispatchCurrent()) {
+          throw new RestartContinuationSupersededError()
+        }
         if (acceptedBefore !== null) {
           throw acceptedBefore.slice(14, 46) === `${dispatchHex}${turnHex}`
             ? new AlreadyContinuedThisTurnError()
             : new ContinuationBudgetSpentError()
-        }
-        if (currentRecord.lease.runtimeFence !== expectedRuntimeFence) {
-          throw new FenceChangedError()
         }
         const [work, failedTurn, newest, running, pending, userStop] = await Promise.all([
           host.currentWork(sessionId),
@@ -243,6 +258,7 @@ async function attemptAutoContinue(
         if (sentAfter) {
           throw new RestartContinuationSupersededError()
         }
+        assertLiveDispatchAndFence()
       }
     })
     if (!result.ok) {
@@ -270,14 +286,14 @@ async function attemptAutoContinue(
         .catch(() => null)
       return 'superseded'
     }
-    if (!recordContinued()) {
+    if (isDispatchCurrent() && !recordContinued()) {
       console.warn('[orchestration] antigravity worker auto-continue notice failed', dispatchId)
     }
     return 'continued'
   } catch (error) {
     if (error instanceof AlreadyContinuedThisTurnError) {
       // A prior attempt admitted this turn's continue but its notice may not have persisted yet.
-      if (!recordContinued()) {
+      if (isDispatchCurrent() && !recordContinued()) {
         console.warn(
           '[orchestration] antigravity worker auto-continue notice retry failed',
           dispatchId

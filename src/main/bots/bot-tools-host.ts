@@ -2,9 +2,6 @@
 // agent's own CLI, under the account its next turn uses.
 import { BotFailureError } from '../../shared/bots/bot-failure-copy'
 import { setTimeout as delay } from 'node:timers/promises'
-import { mkdir } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 import { runProcess } from '@orca/process-host'
 import { z } from 'zod'
 import type {
@@ -15,13 +12,7 @@ import type {
   BotToolInput
 } from '../../shared/bot-tools'
 import { runCodexAppServerSession } from '../codex/app-server/codex-app-server-session'
-import {
-  claudeMirrorArgs,
-  claudeMirrorChanges,
-  claudeUnmirrorArgs,
-  readClaudeInheritedTools,
-  readClaudeMirror
-} from './bot-tools-claude'
+import { readClaudeInheritedTools } from './bot-tools-claude'
 import {
   codexBotToolsThreadConfig,
   codexTakenToolProblems,
@@ -41,43 +32,17 @@ import { acpLaunchSpecFor } from '../acp/launch/acp-launch-registry'
 import { redactBotToolProblems } from './bot-tool-redaction'
 import { cliWithLaunchTools, withRelayProblems } from './bot-launch-tools'
 import type { SessionMcpTools } from '../mcp-servers/session-mcp-tools'
-import type { BotAgent } from '../../shared/bot-types'
+import {
+  hasBotToolsCli,
+  type BotToolsCli,
+  type BotToolsFolder,
+  type BotToolsHome
+} from './bot-tools-home'
 import { readBotToolCredentialsReader } from './bot-tool-credentials-async'
 import { lostBotToolLoginProblems, lostBotToolLogins } from './tool-oauth/bot-tool-lost-login'
 import { lazyZodSchema } from '../../shared/schema/lazy-zod-schema'
 
-export type BotToolsFolder = {
-  /** The relay grant's owner: the bot, or the host list's reserved owner. */
-  botId: string
-  folder: string
-  /** Claude: a folder of Orca's own where the CLI keeps the bot's servers to sign them in. */
-  signInFolder: string
-  /** The home folders of this host's other bots on the same agent, which may share a sign-in. */
-  otherBotFolders: readonly string[]
-  /** The bot takes the host's MCP list too, so its token keeps reaching it; absent for the list's own. */
-  hostMcpServers?: boolean
-  /** Host-MCP revocation generation captured alongside `hostMcpServers` so a disable wins over awaits. */
-  hostRevocationGeneration?: number
-}
-
-/** The agent CLI a Claude Code or Codex bot's turns run, as the host would launch it now. */
-export type BotToolsCli = BotToolsFolder & {
-  agent: 'claude' | 'codex'
-  command: string
-  prefixArgs: string[]
-  env: Record<string, string>
-  /** Claude: its config dir when not the default; Codex: its CODEX_HOME. */
-  accountHome: string | null
-}
-
-/** A bot's tools on this host. Only Claude Code and Codex have a CLI Orca checks and signs them in
- *  through; another agent's tools are its folder's file, delivered at launch. */
-export type BotToolsHome =
-  | BotToolsCli
-  | (BotToolsFolder & { agent: Exclude<BotAgent, BotToolsCli['agent']> })
-
-export const hasBotToolsCli = (home: BotToolsHome): home is BotToolsCli =>
-  home.agent === 'claude' || home.agent === 'codex'
+export { hasBotToolsCli, type BotToolsCli, type BotToolsFolder, type BotToolsHome }
 
 const StartedThread = lazyZodSchema(() => z.object({ thread: z.object({ id: z.string() }) }))
 
@@ -167,43 +132,6 @@ export async function listBotTools(cli: BotToolsHome): Promise<BotTools> {
   }
 }
 
-/**
- * Claude's sign-in folder, made its own git repo so Claude keys its servers to it even under a home
- * kept in git, and mirroring the bot's servers.
- */
-export async function claudeSignInFolder(
-  cli: BotToolsCli,
-  allServers: readonly BotToolServer[]
-): Promise<string> {
-  // A tool with saved values goes through the relay and never signs in, so Claude's config never holds it.
-  const servers = allServers.filter((server) => !('url' in server && server.credential))
-  const folder = cli.signInFolder
-  await mkdir(folder, { recursive: true })
-  if (!existsSync(join(folder, '.git'))) {
-    const made = await runProcess({ program: 'git', args: ['init', '-q'], cwd: folder })
-    if (made.code !== 0) {
-      throw new BotFailureError('toolSignInFolderFailed', {
-        detail: made.stderr.trim() || 'git init failed'
-      })
-    }
-  }
-  const mirror = await readClaudeMirror(cli.accountHome, folder)
-  for (const name of Object.keys(mirror)) {
-    if (!servers.some((server) => server.name === name)) {
-      await runBotToolsCli(cli, claudeUnmirrorArgs(name), folder)
-    }
-  }
-  const changes = claudeMirrorChanges(mirror, servers)
-  for (const server of changes) {
-    await runBotToolsCli(cli, claudeUnmirrorArgs(server.name), folder)
-    const added = await runBotToolsCli(cli, claudeMirrorArgs(server), folder)
-    if (added.code !== 0) {
-      throw new BotFailureError('toolClaudePrepareFailed', { name: server.name })
-    }
-  }
-  return folder
-}
-
 type ProblemsScope = { remote?: boolean; only?: ReadonlySet<string>; signal?: AbortSignal }
 
 /**
@@ -218,9 +146,8 @@ export async function botToolProblems(
   // Its chats start without them, so each row says why instead of looking ready.
   const off = acpLaunchSpecFor(cli.agent)?.botToolsOff
   if (off) {
-    return Object.fromEntries(
-      own.map((server) => [server.name, { kind: 'failed', detail: `Off: ${off}.` }])
-    )
+    const detail = `Off: ${off}.`
+    return Object.fromEntries(own.map((server) => [server.name, { kind: 'failed', detail }]))
   }
   const scoped = own.filter((server) => !remote || 'url' in server)
   // Codex runs the owner's stdio server of a taken name instead, even for a tool Orca signs in to.
@@ -229,7 +156,8 @@ export async function botToolProblems(
   // whose saved login is lost is known without a check, which would only meet the relay's refusal.
   signal?.throwIfAborted()
   const reader = await readBotToolCredentialsReader(cli.folder, scoped)
-  const lost = lostBotToolLoginProblems(scoped, await lostBotToolLogins(reader, scoped))
+  const lost = lostBotToolLoginProblems(scoped, await lostBotToolLogins(reader, scoped, signal))
+  signal?.throwIfAborted()
   const taken = { ...lost, ...codexTakenToolProblems(scoped, ownerStdioNames) }
   const skipCred = (id: string | undefined) =>
     Boolean(id && (reader.oauth(id) || reader.unreadable(id)))

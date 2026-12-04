@@ -4,10 +4,7 @@ import {
   type OrcaSessionId
 } from '../../../../../shared/agent-session/identity/orca-session-address'
 import { testOrcaSessionId } from '../../../../../shared/agent-session/identity/orca-session-address-test-fixture'
-import {
-  AGENT_JOURNAL_THREAD_SCOPE,
-  type AgentJournalItemBody
-} from '../../../../../shared/agent-session/journal/agent-session-journal-types'
+import { AGENT_JOURNAL_THREAD_SCOPE } from '../../../../../shared/agent-session/journal/agent-session-journal-types'
 import {
   agentJournalItemKey,
   agentJournalSubmissionKey
@@ -175,7 +172,7 @@ async function createSupervisedHarness(options?: {
     )
     await journal.appendItem(
       { provider: 'orca', clientMessageId: `${turnId}-status` },
-      statusUpdate!.body as AgentJournalItemBody,
+      statusUpdate!.body,
       {
         fence: currentFence,
         turnScope: { kind: 'turn', turnItemId }
@@ -547,15 +544,27 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     expect(await claude.hostContinuations()).toHaveLength(0)
   })
 
-  it('leaves a normal reply that mentions the warning untouched', () => {
+  it('leaves a normal reply that mentions the warning untouched and ignores multi-line details for auto-continue', async () => {
     for (const reply of [
       `The server returned ${ANTIGRAVITY_NOT_FOUND_WARNING}`,
       `\`\`\`\n${ANTIGRAVITY_NOT_FOUND_WARNING}\n\`\`\``,
-      `${ANTIGRAVITY_NOT_FOUND_WARNING}\nI retried the request.`
+      `${ANTIGRAVITY_NOT_FOUND_WARNING}\n\nI retried the request.`
     ]) {
       const { ending } = translateAntigravityTurn([reply])
       expect(ending).toMatchObject({ state: 'completed', outcome: 'success' })
     }
+
+    // A single-newline continuation is treated as multi-line provider detail by the dialect, not an exact 404 match.
+    const h = await createSupervisedHarness()
+    const multiLine = await h.appendFailedTurnFromNotice(
+      'turn-multiline',
+      `${ANTIGRAVITY_NOT_FOUND_WARNING}\nExtra provider detail.`
+    )
+    await escalateChatWorkerError(multiLine.failure, h.deps)
+    expect(await h.hostContinuations()).toHaveLength(0)
+    const mail = h.coordinatorMail()
+    expect(mail).toHaveLength(1)
+    expect(mail[0]!.type).toBe('escalation')
   })
 
   it('enforces the one-shot budget from the session journal even when report persistence fails', async () => {
@@ -724,21 +733,155 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     const h = await createSupervisedHarness()
     const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
 
-    // Simulate runtimeFence bumping between getRecord and beforeRun without the worker moving on.
+    // Simulate runtimeFence bumping after attemptAutoContinue captures expectedRuntimeFence, before beforeRun.
     const realGetRecord = h.store.getRecord.bind(h.store)
-    let calls = 0
+    const realSend = h.host.send.bind(h.host)
+    let bumped = false
     h.store.getRecord = (id) => {
       const rec = realGetRecord(id)
-      if (id === WORKER && rec && ++calls >= 2) {
+      if (id === WORKER && rec && bumped) {
         return { ...rec, lease: { ...rec.lease, runtimeFence: rec.lease.runtimeFence + 1 } }
       }
       return rec
     }
+    h.host.send = (caller, params) => {
+      bumped = true
+      return realSend(caller, params)
+    }
 
-    await escalateChatWorkerError(failed.failure, h.deps)
+    try {
+      await escalateChatWorkerError(failed.failure, h.deps)
+    } finally {
+      h.store.getRecord = realGetRecord
+      h.host.send = realSend
+    }
     expect(await h.hostContinuations()).toHaveLength(0)
     const mail = h.coordinatorMail()
     expect(mail).toHaveLength(1)
     expect(mail[0]!.type).toBe('escalation')
+  })
+
+  it('aborts continuation without sending when a context-only worker-stop settles the dispatch mid-beforeRun', async () => {
+    const h = await createSupervisedHarness()
+    const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+
+    // Pause submission-with-tag after beforeRun passes its initial dispatch check, run context-only worker-stop
+    // (which settles the Dispatch while leaving the chat open), then release the read.
+    const realInput = h.journal.reads.input.bind(h.journal.reads)
+    let releaseRead!: () => void
+    let readEntered!: () => void
+    const entered = new Promise<void>((resolve) => {
+      readEntered = resolve
+    })
+    const gate = new Promise<void>((resolve) => {
+      releaseRead = resolve
+    })
+    let pausedOnce = false
+    h.journal.reads.input = async (operation) => {
+      if (!pausedOnce && !Array.isArray(operation) && operation.kind === 'submission-with-tag') {
+        pausedOnce = true
+        readEntered()
+        await gate
+      }
+      return realInput(operation)
+    }
+
+    const run = escalateChatWorkerError(failed.failure, h.deps)
+    await entered
+    const stop = h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime')
+    expect(stop.disposition).toBe('context_only')
+    releaseRead()
+    try {
+      await run
+    } finally {
+      h.journal.reads.input = realInput
+    }
+
+    expect(await h.hostContinuations()).toHaveLength(0)
+    expect(h.coordinatorMail()).toHaveLength(0)
+  })
+
+  it('refuses continuation inside admitting if a context-only worker-stop settles the dispatch after beforeRun returns', async () => {
+    const h = await createSupervisedHarness()
+    const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+
+    // Settle the dispatch right after beforeRun completes and before the journal admission commit runs.
+    const realSend = h.host.send.bind(h.host)
+    h.host.send = (caller, params) => {
+      const originalBeforeRun = params.beforeRun
+      return realSend(caller, {
+        ...params,
+        beforeRun: async (journal) => {
+          await originalBeforeRun?.(journal)
+          const stop = h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime')
+          expect(stop.disposition).toBe('context_only')
+        }
+      })
+    }
+
+    try {
+      await escalateChatWorkerError(failed.failure, h.deps)
+    } finally {
+      h.host.send = realSend
+    }
+
+    expect(await h.hostContinuations()).toHaveLength(0)
+    expect(h.coordinatorMail()).toHaveLength(0)
+  })
+
+  it('sends no coordinator mail on a same-turn tag hit if a context-only worker-stop settles the dispatch mid-lookup', async () => {
+    const h = await createSupervisedHarness()
+    const first = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+
+    // First attempt admits continuation into journal while coordinator mail write fails.
+    const realInsert = h.db.insertMessage.bind(h.db)
+    let failInsert = true
+    h.db.insertMessage = (...args) => {
+      if (failInsert) {
+        throw new Error('SQLITE_BUSY')
+      }
+      return realInsert(...args)
+    }
+    await escalateChatWorkerError(first.failure, h.deps)
+    expect(await h.hostContinuations()).toHaveLength(1)
+    expect(h.coordinatorMail()).toHaveLength(0)
+    failInsert = false
+    // Advance the clock so the retry mints a fresh operation ID and reaches beforeRun's submission-with-tag lookup.
+    h.advanceClock(10)
+
+    // Retry the same 404, pause submission-with-tag, settle via context-only worker-stop, then release.
+    const realInput = h.journal.reads.input.bind(h.journal.reads)
+    let releaseRead!: () => void
+    let readEntered!: () => void
+    const entered = new Promise<void>((resolve) => {
+      readEntered = resolve
+    })
+    const gate = new Promise<void>((resolve) => {
+      releaseRead = resolve
+    })
+    let pausedOnce = false
+    h.journal.reads.input = async (operation) => {
+      if (!pausedOnce && !Array.isArray(operation) && operation.kind === 'submission-with-tag') {
+        pausedOnce = true
+        readEntered()
+        await gate
+      }
+      return realInput(operation)
+    }
+
+    const retry = escalateChatWorkerError(first.failure, h.deps)
+    await entered
+    const stop = h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime')
+    expect(stop.disposition).toBe('context_only')
+    releaseRead()
+    try {
+      await retry
+    } finally {
+      h.journal.reads.input = realInput
+      h.db.insertMessage = realInsert
+    }
+
+    expect(await h.hostContinuations()).toHaveLength(1)
+    expect(h.coordinatorMail()).toHaveLength(0)
   })
 })
