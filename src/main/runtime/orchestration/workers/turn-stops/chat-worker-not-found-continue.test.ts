@@ -814,4 +814,29 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     expect(await stopped).toMatchObject({ ok: true })
     expect(await h.hostContinuations()).toHaveLength(0)
   })
+
+  it('rechecks liveness in beforeWrite after receipt staging before posting to the journal writer', async () => {
+    const h = await createSupervisedHarness()
+    const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+    const realWrite = h.journal.write.bind(h.journal)
+    h.journal.write = (operation, prepare) =>
+      realWrite(operation, async (ctx) => {
+        const prep = (await prepare?.(ctx)) ?? {}
+        if (operation.kind === 'send-admission' && prep.receipt?.stage) {
+          const origStage = prep.receipt.stage
+          prep.receipt = {
+            ...prep.receipt,
+            stage: async (stageCtx) => {
+              const staged = await origStage(stageCtx)
+              h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime')
+              return staged
+            }
+          }
+        }
+        return prep
+      })
+    await escalateChatWorkerError(failed.failure, h.deps)
+    expect(await h.hostContinuations()).toHaveLength(0)
+    expect(h.coordinatorMail()).toHaveLength(0)
+  })
 })

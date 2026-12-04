@@ -191,6 +191,7 @@ export async function admitStructuredAgentSessionSend(
               )
             )
           },
+          beforeWrite: assertAdmitting,
           custody: (sender) => {
             const answer = context.deps.queuedAgentMessageOwed?.(ctx.sessionId, sender) ?? 'owed'
             assertAdmitting()

@@ -175,6 +175,7 @@ export class SqlAgentSessionJournal extends SqlJournalAppends {
         openedThrough: this.openedThrough,
         goals: this.goalAttachments.snapshot(),
         ...this.queuedMessages.facts(),
+        ...(this.queuedMessages.waitingCount() === 0 ? { noWaitingCards: true as const } : {}),
         ...settled(this.stopMarks.fact()),
         ...preparation.facts
       }
@@ -331,6 +332,5 @@ export class SqlAgentSessionJournal extends SqlJournalAppends {
   }
 }
 
-function settled(stopSettle: JournalWriterHostFacts['stopSettle']) {
-  return stopSettle ? { stopSettle } : {}
-}
+const settled = (stopSettle: JournalWriterHostFacts['stopSettle']) =>
+  stopSettle ? { stopSettle } : {}

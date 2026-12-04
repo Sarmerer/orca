@@ -8,6 +8,7 @@ import { pruneJournalDomainRetiredPage } from './journal-domain-maintenance'
 import { readJournalDomainUserStopInForce } from './journal-domain-queue-reads'
 import { nextJournalDomainQueueCard } from './journal-domain-submission-consume'
 import { readJournalSqlInput } from './journal-sql-input-reads'
+import { applyJournalSqlSendAdmission } from './journal-sql-send-admission'
 import { JournalSqlScope } from './journal-sql-scope'
 
 const SESSION = 'perf-tag-session'
@@ -513,6 +514,65 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     expect(pendingPlan).toContain('USING INDEX journal_submission_sending')
     // Only the single turn row is inspected; all 200 recovered unknown rows ('NOT_VALID_JSON') are skipped.
     expect(eligScope.work.rows).toBe(1)
+
+    // With noWaitingCards: true (maintained by JournalSqlStore), send admission touches 0 journal_queue_cards rows even over 130 returned cards.
+    preparedSql.length = 0
+    database.exec('BEGIN')
+    try {
+      applyJournalSqlSendAdmission(
+        database,
+        '/tmp/perf-state',
+        {
+          target: { sessionId: SESSION, epoch: EPOCH, ownerToken: 'owner-1' },
+          savedAt: 1_700_000_000_000,
+          operation: {
+            kind: 'send-admission',
+            fromPerson: false,
+            fromAgent: false,
+            deliveryMode: 'steer',
+            input: {
+              clientMessageId: '1700000003000-0123456789abcdef0123456789abcdef',
+              body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'continue' }] },
+              payloadFingerprint: FINGERPRINT,
+              fence: 1,
+              handoverRecorded: true,
+              origin: 'host',
+              options: {},
+              submissionTag: '0123456789abcdef',
+              knownNonUsageLimitTurnItemId: 'turn-failed'
+            }
+          },
+          facts: {
+            identity: {
+              sessionId: SESSION,
+              workspaceId: 'ws-1',
+              hostId: 'local',
+              agent: 'antigravity',
+              providerHandle: null
+            },
+            noWaitingCards: true,
+            send: {
+              handle: 'owner-1',
+              record: null,
+              operationalRevision: 1,
+              openedThrough: { epoch: EPOCH, sequence: 0 },
+              handingOver: [],
+              continuingUnadmitted: [],
+              finalizing: []
+            }
+          }
+        },
+        1_700_000_000_000
+      )
+    } finally {
+      database.exec('ROLLBACK')
+    }
+    // Only the O(1) message_id=? PK lookup runs; zero queue range scans or COUNT(*) scans over the 130 returned cards.
+    expect(
+      preparedSql.filter(
+        (sql) => sql.includes('journal_queue_cards') && !sql.includes('message_id=?')
+      )
+    ).toEqual([])
 
     // Lazy card decoding: with 64 waiting cards and an edit lease on card 1, automatic selection decodes 0 card bodies.
     realPrepare('DELETE FROM journal_queue_cards WHERE session_id=? AND epoch=?').run(

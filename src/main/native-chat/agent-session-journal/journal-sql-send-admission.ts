@@ -165,7 +165,7 @@ export function applyJournalSqlSendAdmission(
         []
       ).pauses.some(failureHoldsMail)
     }
-    if (!queue) {
+    if (!queue && !facts.noWaitingCards) {
       const next = nextJournalDomainQueueCard(db, scope, {
         reopenFloor: facts.reopenFloor ?? null,
         now: savedAt,
