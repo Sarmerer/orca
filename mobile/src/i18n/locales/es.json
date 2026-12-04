@@ -366,6 +366,16 @@
     }
   },
   "chat": {
+    "botContext": {
+      "memory": "Memoria editada fuera de este chat",
+      "soul": "Se aplicó el alma actualizada"
+    },
+    "tidyUp": {
+      "tidiedMemory": "Memoria ordenada",
+      "changes_one": "{{count}} cambio",
+      "changes_many": "{{count}} cambios",
+      "changes_other": "{{count}} cambios"
+    },
     "ask": {
       "answerPlaceholder": "Escribe tu respuesta",
       "next": "Siguiente",
@@ -1393,6 +1403,11 @@
       "always": "Permitir siempre {{server}}",
       "deny": "Denegar",
       "thisServer": "este servidor"
+    },
+    "tidyUpOff": {
+      "turnedOff_one": "Limpieza desactivada: falló {{count}} limpieza. {{error}}",
+      "turnedOff_many": "Limpieza desactivada: fallaron las últimas {{count}} limpiezas. {{error}}",
+      "turnedOff_other": "Limpieza desactivada: fallaron las últimas {{count}} limpiezas. {{error}}"
     }
   },
   "common": {

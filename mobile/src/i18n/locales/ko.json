@@ -359,6 +359,15 @@
     }
   },
   "chat": {
+    "botContext": {
+      "memory": "이 채팅 밖에서 편집된 메모리",
+      "soul": "업데이트된 소울 적용됨"
+    },
+    "tidyUp": {
+      "tidiedMemory": "메모리 정리됨",
+      "changes_one": "변경 {{count}}개",
+      "changes_other": "변경 {{count}}개"
+    },
     "botCards": {
       "request": {
         "notSentTo": "전달되지 않은 대상",
@@ -684,6 +693,10 @@
       "always": "{{server}}에서 오는 메시지 항상 허용",
       "deny": "거부",
       "thisServer": "이 서버"
+    },
+    "tidyUpOff": {
+      "turnedOff_one": "정리가 꺼졌습니다: 최근 정리 {{count}}회가 실패했습니다. {{error}}",
+      "turnedOff_other": "정리가 꺼졌습니다: 최근 정리 {{count}}회가 실패했습니다. {{error}}"
     },
     "ask": {
       "send": "보내기",

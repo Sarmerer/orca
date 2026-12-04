@@ -373,6 +373,17 @@
     }
   },
   "chat": {
+    "botContext": {
+      "memory": "Память изменена вне этого чата",
+      "soul": "Применена обновлённая «Душа»"
+    },
+    "tidyUp": {
+      "tidiedMemory": "Память упорядочена",
+      "changes_one": "{{count}} изменение",
+      "changes_few": "{{count}} изменения",
+      "changes_many": "{{count}} изменений",
+      "changes_other": "{{count}} изменения"
+    },
     "ask": {
       "answerPlaceholder": "Введите ответ",
       "next": "Далее",
@@ -1425,6 +1436,12 @@
       "title": "{{from}} хочет написать {{to}} на этом компьютере",
       "once": "Разрешить один раз",
       "always": "Всегда разрешать {{server}}"
+    },
+    "tidyUpOff": {
+      "turnedOff_one": "Уборка отключена после {{count}} неудачной уборки подряд. {{error}}",
+      "turnedOff_few": "Уборка отключена после {{count}} неудачных уборок подряд. {{error}}",
+      "turnedOff_many": "Уборка отключена после {{count}} неудачных уборок подряд. {{error}}",
+      "turnedOff_other": "Уборка отключена после {{count}} неудачной уборки подряд. {{error}}"
     },
     "approvalRecord": {
       "cancelled": "Запрос на <tool>{{tool}}</tool> отменён",
