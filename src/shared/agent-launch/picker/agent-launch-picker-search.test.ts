@@ -69,4 +69,19 @@ it('bounds a named agent search however wide its catalog', () => {
     4
   )
   expect(new Set(three.map((row) => row.entry.agent)).size).toBe(3)
+  // An agent the query matches only by model keeps its row beside a wide named one.
+  const byModel: AgentPickerEntry = {
+    ...entry(0, 'claude'),
+    label: 'Claude',
+    catalog: {
+      origin: 'probe',
+      fetchedAt: 1,
+      models: [{ id: 'claude/wide-special', label: 'Wide special', isDefault: false, efforts: [] }]
+    }
+  }
+  expect(
+    searchAgentPickerModels([entry(2000), byModel], 'wide').some(
+      (row) => row.model.label === 'Wide special'
+    )
+  ).toBe(true)
 })

@@ -43,13 +43,16 @@ export function applyLiveSearchPick(
   modelPending: boolean,
   deferEffort?: (model: string | null, effort?: string) => void
 ): void {
+  const shown = model.fallbackModel ?? model.kind.currentValue
+  // The picker holds another model write while one is pending, so this pick (and its level) is dropped.
+  if (modelPending && picked.model && picked.model !== shown) {
+    return
+  }
   const effort = options.find((option) => option.id === 'effort')
   const offered =
     effort?.kind.type === 'select' &&
     effort.kind.choices.some((choice) => choice.value === picked.effort)
-  const switchesModel =
-    modelPending ||
-    (picked.model && picked.model !== (model.fallbackModel ?? model.kind.currentValue))
+  const switchesModel = modelPending || (picked.model && picked.model !== shown)
   if (picked.model) {
     setLiveOption(model, picked.model)
   }

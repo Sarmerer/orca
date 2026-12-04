@@ -23,19 +23,20 @@ import { nativeChatSessionOptionActionLabel } from '../../../../../../../shared/
 import { sayNativeChatSessionOptionTranslated as say } from './native-chat-session-option-labels-text'
 import { NativeChatModelCombobox } from './NativeChatModelCombobox'
 import { NativeChatHarnessAgentModelPane } from './NativeChatHarnessAgentModelPane'
+import { HarnessPendingSwitchNotice } from './HarnessPendingSwitchNotice'
 import { AgentPickerLoadingFrame } from '../../../../agent/AgentPickerLoadingFrame'
 import { NativeChatSessionOptionRows } from './NativeChatSessionOptionRows'
 import { NativeChatSessionOptionWriteGroup } from './NativeChatSessionOptionWriteGroup'
 import type { NativeChatHarnessSwitchControl } from '../structured/use-native-chat-harness-switch'
 import {
   catalogUnread,
-  opensOnSessionList,
+  useSessionListChoice,
   usePaneSearchQuery,
   useHarnessSwitcherOpening
 } from './native-chat-harness-switcher-opening'
 import { useHarnessSwitcherEntries } from './use-harness-switcher-entries'
 import { applyLiveSearchPick, mergeStagedSearchPick } from './native-chat-harness-search-pick'
-import { useRequestedOptionFocus } from './native-chat-option-picker-request'
+import { useSwitcherOptionFocus } from './native-chat-option-picker-request'
 import {
   buildHarnessSwitcherChatEntries,
   matchingHarnessSearchAgents,
@@ -116,7 +117,7 @@ function HarnessSwitcherBody({
     : null
   const showingLiveActive = currentPaneAgent === harnessSwitch.activeAgent
   // Why kept for the open: a list that swaps when the catalog lands would drop what the user typed.
-  const [openedOnSession] = useState(() => opensOnSessionList(Boolean(pending), paneEntry))
+  const openedOnSession = useSessionListChoice(currentPaneAgent, Boolean(pending), paneEntry)
   // The live chat lists its session's own models while the launch catalog is unread, empty or needs a CLI update.
   const liveFromSession =
     showingLiveActive &&
@@ -138,7 +139,13 @@ function HarnessSwitcherBody({
     !showingLiveActive && (Boolean(pending) || catalogUnread(paneEntry))
   )
   const bodyRef = useRef<HTMLDivElement>(null)
-  useRequestedOptionFocus(bodyRef, opening === 'ready', focusOptionId, onOptionFocused)
+  const autoFocusSearch = useSwitcherOptionFocus(
+    bodyRef,
+    opening === 'ready',
+    focusOptionId,
+    showingLiveActive,
+    onOptionFocused
+  )
   const inlineOptions = options.filter(isInlineHarnessOptionRow)
   const extraOptions = options.filter((row) => !isInlineHarnessOptionRow(row))
   const orderedInlineOptions = [
@@ -149,7 +156,8 @@ function HarnessSwitcherBody({
   // Setting the running agent's model or effort is also a pick of that agent: it drops another pick.
   const setLiveOption: typeof onSetOption = (row, value) => {
     // The latest pick wins over a level still waiting for its model.
-    if (row.id === model.id || row.id === 'effort') {
+    // A write the picker holds (one already pending) is no pick, so it leaves the waiting level.
+    if ((row.id === model.id || row.id === 'effort') && !pendingIds.has(row.id)) {
       onDeferLiveEffort?.(null)
     }
     if (harnessSwitch.pendingSwitch && (row.id === model.id || row.id === 'effort')) {
@@ -316,6 +324,7 @@ function HarnessSwitcherBody({
           entry={paneEntry}
           draftScope={draftScope}
           staged={stagedHarnessSwitchOptions(paneEntry.agent, harnessSwitch)}
+          autoFocusSearch={autoFocusSearch}
           live={showingLiveActive ? liveModelPane : undefined}
           frame={frame}
           search={search}
@@ -342,30 +351,7 @@ function HarnessSwitcherBody({
         />
       ) : null}
       {harnessSwitch.pendingSwitch ? (
-        <div
-          role="status"
-          className="flex items-center justify-between gap-2 border-t border-border px-2.5 py-1.5 text-xs text-muted-foreground"
-        >
-          <span>
-            {t(
-              'components.native-chat.harnessSwitch.pendingNextTurn',
-              'Switches to {{agent}} for your next message',
-              { agent: structuredAgentLabel(harnessSwitch.pendingSwitch.agent) }
-            )}
-          </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={harnessSwitch.switching}
-            onClick={() => {
-              onNotePick()
-              void harnessSwitch.switchTo(harnessSwitch.activeAgent)
-            }}
-          >
-            {t('common.cancel', 'Cancel')}
-          </Button>
-        </div>
+        <HarnessPendingSwitchNotice harnessSwitch={harnessSwitch} onNotePick={onNotePick} />
       ) : null}
     </div>
   )

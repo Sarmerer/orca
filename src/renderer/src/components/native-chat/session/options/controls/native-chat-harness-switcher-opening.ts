@@ -36,7 +36,10 @@ export function withLastShownEntries(
     return (last?.entries ?? []).map((entry) => ({
       ...entry,
       catalog: { origin: 'unknown' },
-      catalogRead: 'pending'
+      catalogRead: 'pending',
+      // Its saved defaults too: a pick waits for the host's own rather than stage the old ones.
+      structured: {},
+      structuredDefaultsPending: true
     }))
   }
   if (!last || last.scope !== scope) {
@@ -72,6 +75,27 @@ export function opensOnSessionList(pending: boolean, entry: AgentPickerEntry | n
     entry.catalog.origin === 'unknown' ||
     agentPickerModels(entry).length === 0
   )
+}
+
+/**
+ * The live chat's list choice, made when its pane is shown and kept while it stays shown: a
+ * return from another agent's pane chooses again rather than reuse that pane's choice.
+ */
+export function useSessionListChoice(
+  pane: string | null,
+  pending: boolean,
+  entry: AgentPickerEntry | null
+): boolean {
+  const [choice, setChoice] = useState(() => ({
+    pane,
+    session: opensOnSessionList(pending, entry)
+  }))
+  if (choice.pane !== pane) {
+    const next = { pane, session: opensOnSessionList(pending, entry) }
+    setChoice(next)
+    return next.session
+  }
+  return choice.session
 }
 
 /** Short enough to stay inside the open fade; a picker ready by then opens without a loading frame. */

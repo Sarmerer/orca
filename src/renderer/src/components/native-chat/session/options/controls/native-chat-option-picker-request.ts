@@ -53,16 +53,22 @@ export function useRequestedOptionFocus(
   body: RefObject<HTMLElement | null>,
   ready: boolean,
   optionId: string | null | undefined,
+  /** Set when the request no longer applies (another agent's pane is shown): it is dropped. */
+  onDropped: (() => void) | undefined,
   onFocused: (() => void) | undefined
 ): void {
   const searchFocused = useRef(false)
   useLayoutEffect(() => {
     const root = body.current
+    if (onDropped) {
+      onDropped()
+      return
+    }
     if (!ready || !optionId || !root) {
       return
     }
     const search = root.querySelector<HTMLElement>('[cmdk-input]')
-    if (searchFocused.current && isUserFocusElsewhere(root, search)) {
+    if (searchFocused.current && isUserFocusElsewhere(root)) {
       // The user moved on (rail, a row); a control rendering later doesn't pull focus back.
       onFocused?.()
       return
@@ -78,8 +84,62 @@ export function useRequestedOptionFocus(
   })
 }
 
-/** Focus on another control in the picker: the user's own move, not a focus that never landed. */
-function isUserFocusElsewhere(root: HTMLElement, search: HTMLElement | null): boolean {
+/**
+ * Focus on another control in the picker: the user's own move. A search input isn't one (a pane
+ * focuses its own as it mounts), nor is a focus that never landed in the picker.
+ */
+function isUserFocusElsewhere(root: HTMLElement): boolean {
   const active = root.ownerDocument.activeElement
-  return active !== null && active !== search && root.contains(active)
+  return active !== null && root.contains(active) && !active.matches('[cmdk-input]')
+}
+
+/**
+ * Where the picker's focus lands as it opens: a requested option, else the switcher's search. The
+ * switcher focuses a requested option itself once its controls render (maybe already).
+ */
+export function focusOptionPickerOnOpen(
+  event: Event,
+  switcher: boolean,
+  requestedOptionId: string | null,
+  clearRequest: () => void
+): void {
+  const content = event.currentTarget
+  if (!(content instanceof HTMLElement)) {
+    clearRequest()
+    return
+  }
+  if (switcher && (requestedOptionId || content.contains(content.ownerDocument.activeElement))) {
+    event.preventDefault()
+    return
+  }
+  clearRequest()
+  const control = requestedOptionId ? requestedOptionControl(content, requestedOptionId) : null
+  const target = control ?? (switcher ? content.querySelector<HTMLElement>('[cmdk-input]') : null)
+  if (target) {
+    event.preventDefault()
+    target.focus(control ? undefined : { preventScroll: true })
+  }
+}
+
+/**
+ * The switcher's part of a requested option: focused once it renders while the live chat's pane
+ * shows, dropped when another agent's pane shows. Returns whether the pane's search may autofocus.
+ */
+export function useSwitcherOptionFocus(
+  body: RefObject<HTMLElement | null>,
+  ready: boolean,
+  optionId: string | null | undefined,
+  showingLive: boolean,
+  onFocused: (() => void) | undefined
+): boolean {
+  // Why kept: the request clears once focused, and a search mounting after must not take focus back.
+  const [requestedAtOpen] = useState(Boolean(optionId))
+  useRequestedOptionFocus(
+    body,
+    ready,
+    showingLive ? optionId : null,
+    optionId && !showingLive ? onFocused : undefined,
+    onFocused
+  )
+  return !requestedAtOpen
 }

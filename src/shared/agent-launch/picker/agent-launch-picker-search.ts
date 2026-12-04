@@ -38,6 +38,17 @@ export function filterAgentPickerEntries(
   })
 }
 
+// Why: entries are kept between keystrokes, so each catalog is projected once rather than per keystroke.
+const projectedModels = new WeakMap<AgentPickerEntry, AgentPickerModel[]>()
+const pickerModels = (entry: AgentPickerEntry): AgentPickerModel[] => {
+  let models = projectedModels.get(entry)
+  if (!models) {
+    models = agentPickerModels(entry)
+    projectedModels.set(entry, models)
+  }
+  return models
+}
+
 const tokens = (value: string): string[] =>
   value
     .toLowerCase()
@@ -89,7 +100,7 @@ export function searchAgentPickerSetups(
     if (words.every((word) => score(word, agentWords))) {
       continue
     }
-    for (const model of agentPickerModels(entry)) {
+    for (const model of pickerModels(entry)) {
       const modelWords = tokens([model.id, model.label].join(' '))
       if (!words.some((word) => !score(word, agentWords) && score(word, modelWords))) {
         continue
@@ -147,13 +158,15 @@ export function searchAgentPickerModels(
   if (!tokens(query).length) {
     return []
   }
-  // Named agents share the rows evenly (one each in turn), so a wide catalog can't crowd out another.
+  // Other agents' model matches keep their slots; named agents share the rest evenly (one each in turn).
+  const setups = searchAgentPickerSetups(entries, query, Math.min(24, limit))
+  const namedLimit = limit - setups.length
   const lists = filterAgentPickerEntries(entries, query)
     .filter((entry) => entry.surfaces.length)
     .map((entry) => {
       const models: AgentPickerModel[] = []
-      for (const model of agentPickerModels(entry)) {
-        if (models.length >= limit) {
+      for (const model of pickerModels(entry)) {
+        if (models.length >= namedLimit) {
           break
         }
         if (!model.hidden) {
@@ -163,13 +176,9 @@ export function searchAgentPickerModels(
       return { entry, models, taken: 0 }
     })
   let total = 0
-  for (
-    let round = 0;
-    total < limit && lists.some((list) => list.taken < list.models.length);
-    round++
-  ) {
+  while (total < namedLimit && lists.some((list) => list.taken < list.models.length)) {
     for (const list of lists) {
-      if (total < limit && list.taken < list.models.length) {
+      if (total < namedLimit && list.taken < list.models.length) {
         list.taken += 1
         total += 1
       }
@@ -180,14 +189,11 @@ export function searchAgentPickerModels(
       .slice(0, taken)
       .map((model) => ({ entry, model, choices: { model: model.id }, label: model.label }))
   )
-  if (named.length >= limit) {
-    return named
-  }
   // A named agent's rows already list its models; a setup row naming one again would repeat it.
   const listed = new Set(named.map(({ entry, model }) => `${entry.agent}\u0000${model.id}`))
   return [
     ...named,
-    ...searchAgentPickerSetups(entries, query, Math.min(24, limit - named.length)).filter(
+    ...setups.filter(
       ({ entry, model, choices }) =>
         choices.options?.effort !== undefined || !listed.has(`${entry.agent}\u0000${model.id}`)
     )

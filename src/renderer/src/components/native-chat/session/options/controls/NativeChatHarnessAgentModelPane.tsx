@@ -30,8 +30,11 @@ export function NativeChatHarnessAgentModelPane({
   onSearchQueryChange,
   searchSlot,
   onCommit,
-  onClose
+  onClose,
+  autoFocusSearch = true
 }: {
+  /** False while a slash command's option takes focus instead. */
+  autoFocusSearch?: boolean
   entry: AgentPickerEntry
   draftScope: AgentPickerDraftOwner
   /** This agent's staged pick as switch options, so a reopened pane edits it rather than defaults. */
@@ -104,7 +107,7 @@ export function NativeChatHarnessAgentModelPane({
       mode="select"
       draft={setup.draft}
       getDraft={setup.getDraft}
-      autoFocus
+      autoFocus={autoFocusSearch}
       frame={frame}
       search={search}
       searchPlaceholder="Search all models and agents…"

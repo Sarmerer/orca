@@ -146,3 +146,23 @@ it('waits for a level while the model write is pending, even when the optimistic
   expect(set).not.toHaveBeenCalledWith(effort, 'high')
   expect(defer).toHaveBeenCalledWith('sonnet', 'high')
 })
+
+it('drops a search pick of another model while a model write is pending, as the model list does', () => {
+  const set = vi.fn()
+  const defer = vi.fn()
+  const model = {
+    id: 'model',
+    label: 'model',
+    transport: 'agent-session' as const,
+    settable: true,
+    valueSource: 'reported' as const,
+    kind: {
+      type: 'select' as const,
+      currentValue: 'sonnet',
+      choices: [{ value: 'sonnet', label: 'sonnet' }]
+    }
+  }
+  applyLiveSearchPick({ model: 'opus', effort: 'high' }, model, [], set, true, defer)
+  expect(set).not.toHaveBeenCalled()
+  expect(defer).not.toHaveBeenCalled()
+})

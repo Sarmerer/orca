@@ -23,7 +23,7 @@ import {
 } from '../../../../../../../shared/native-chat/input/session-options/native-chat-session-option-labels'
 import { sayNativeChatSessionOptionTranslated as say } from './native-chat-session-option-labels-text'
 import {
-  requestedOptionControl,
+  focusOptionPickerOnOpen,
   useOptionPickerRequest,
   type NativeChatOptionPickerRequest
 } from './native-chat-option-picker-request'
@@ -257,32 +257,11 @@ function SessionOptionPopover(props: {
             ? 'flex max-h-(--radix-popover-content-available-height) w-[min(26rem,var(--radix-popover-content-available-width))] max-w-(--radix-popover-content-available-width) flex-col has-[[data-picker-pending]]:invisible'
             : 'flex w-96 max-w-(--radix-popover-content-available-width) flex-col'
         }
-        onOpenAutoFocus={(event) => {
-          const content = event.currentTarget
-          // The switcher focuses a requested option itself once its controls render.
-          if (harnessSwitch && requestedOptionId) {
-            return event.preventDefault()
-          }
-          setRequestedOptionId(null)
-          if (!(content instanceof HTMLElement)) {
-            return
-          }
-          const control = requestedOptionId
-            ? requestedOptionControl(content, requestedOptionId)
-            : null
-          if (control) {
-            event.preventDefault()
-            control.focus()
-            return
-          }
-          if (harnessSwitch) {
-            const search = content.querySelector<HTMLElement>('[cmdk-input]')
-            if (search) {
-              event.preventDefault()
-              search.focus({ preventScroll: true })
-            }
-          }
-        }}
+        onOpenAutoFocus={(event) =>
+          focusOptionPickerOnOpen(event, Boolean(harnessSwitch), requestedOptionId, () =>
+            setRequestedOptionId(null)
+          )
+        }
         onInteractOutside={focusReturn.onInteractOutside}
         onCloseAutoFocus={focusReturn.onCloseAutoFocus}
         // Close through a level tooltip’s first Escape; let Radix handle search Escape after IME.

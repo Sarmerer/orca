@@ -81,8 +81,11 @@ function Harness({
   picked = null,
   accept = true,
   pickerRequest,
-  lateOptions = NO_OPTIONS
+  lateOptions = NO_OPTIONS,
+  working = false
 }: {
+  /** A working chat stages a pick of another agent for the next message instead of switching. */
+  working?: boolean
   pickerRequest?: { id: string; consume: () => void }
   /** Options the session reports after the picker opened. */
   lateOptions?: SessionOptionDescriptor[]
@@ -123,6 +126,10 @@ function Harness({
       }
       if (pick && agent === state.agent) {
         setPick(null)
+        return true
+      }
+      if (working) {
+        setPick(agent === state.agent ? null : { agent })
         return true
       }
       setState({ agent, snapshot: [modelOption('', [])] })
@@ -550,4 +557,76 @@ it('drops a requested option when the picker closes before its control renders',
     )
   })
   expect(document.activeElement?.closest('[data-option-id="effort"]')).toBeNull()
+})
+
+it("chooses the live chat's list again when it returns from another agent's pane", async () => {
+  const loading = { ...entry('claude', 'Claude'), catalogRead: 'pending' as const }
+  render(
+    <Harness
+      onCommitRows={noop}
+      entries={[loading, entry('codex', 'Codex')]}
+      picked={{ agent: 'codex' }}
+    />
+  )
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  })
+  expect(screen.getByPlaceholderText('Search Claude models…')).toBeTruthy()
+})
+
+it("drops a requested option when another agent's pane is shown before it renders", async () => {
+  const request = { id: 'effort', consume: noop }
+  const loading = { ...entry('claude', 'Claude'), catalogRead: 'pending' as const }
+  const entries = [loading, entry('codex', 'Codex')]
+  const view = render(
+    <Harness onCommitRows={noop} entries={entries} pickerRequest={request} working />
+  )
+  await act(async () => {
+    fireEvent.click(screen.getByRole('tab', { name: 'Codex' }))
+  })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('tab', { name: 'Claude' }))
+  })
+  await act(async () => {
+    view.rerender(
+      <Harness
+        onCommitRows={noop}
+        entries={entries}
+        pickerRequest={request}
+        lateOptions={[EFFORT]}
+        working
+      />
+    )
+  })
+  expect(document.activeElement?.closest('[data-option-id="effort"]')).toBeNull()
+})
+
+it("keeps a requested option's focus when the pane's search mounts after it", async () => {
+  const base = entry('claude', 'Claude')
+  const models = base.catalog.origin === 'probe' ? base.catalog.models : []
+  const withEfforts: AgentPickerEntry = {
+    ...base,
+    catalog: {
+      origin: 'probe',
+      fetchedAt: 1,
+      models: models.map((model) => ({
+        ...model,
+        efforts: [
+          { value: 'low', label: 'Low' },
+          { value: 'high', label: 'High' }
+        ]
+      }))
+    }
+  }
+  await act(async () => {
+    render(
+      <Harness
+        onCommitRows={noop}
+        entries={[withEfforts]}
+        options={[EFFORT]}
+        pickerRequest={{ id: 'effort', consume: noop }}
+      />
+    )
+  })
+  expect(document.activeElement?.closest('[data-option-id="effort"]')).toBeTruthy()
 })

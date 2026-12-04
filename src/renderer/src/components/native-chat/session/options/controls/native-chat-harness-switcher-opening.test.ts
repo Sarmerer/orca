@@ -23,9 +23,13 @@ it('stands the last models in only for an unread agent under the same catalog sc
   const unread = [codex('pending', [])]
   // While agents load the scope is unknown, so the last agents show with their models unread.
   const loading = withLastShownEntries(null, null, last)
-  expect(loading.map((entry) => [entry.catalogRead, entry.catalog.origin])).toEqual([
-    ['pending', 'unknown']
-  ])
+  expect(
+    loading.map((entry) => [
+      entry.catalogRead,
+      entry.catalog.origin,
+      entry.structuredDefaultsPending
+    ])
+  ).toEqual([['pending', 'unknown', true]])
   expect(withLastShownEntries(unread, 'host-1', last)[0].catalog).toBe(last.entries[0].catalog)
   expect(withLastShownEntries(unread, 'host-1-repaired', last)).toBe(unread)
   expect(withLastShownEntries([], 'host-1', last)).toEqual([])
