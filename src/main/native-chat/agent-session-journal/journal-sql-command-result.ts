@@ -74,10 +74,10 @@ export function finishJournalSqlCommand(
   }
   const queue = readJournalDomainQueueRevision(db, command.target.sessionId)
   const queueWaitingCount =
-    command.operation.kind === 'send-admission' &&
-    result.cards.length === 0 &&
-    command.facts?.noWaitingCards
-      ? 0
+    command.operation.kind === 'send-admission' && result.cards.length === 0
+      ? command.facts?.noWaitingCards
+        ? 0
+        : undefined
       : commandMayChangeWaitingCards(command.operation.kind, result.cards.length)
         ? readJournalDomainWaitingCardCount(db, command.target.sessionId, queue.epoch)
         : undefined

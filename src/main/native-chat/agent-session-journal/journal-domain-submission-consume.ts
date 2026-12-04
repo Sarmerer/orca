@@ -88,7 +88,7 @@ export function nextJournalDomainQueueCard(
           AND member.message_id=card.message_id) AS clear_member`
           : ''
       }
-      FROM journal_queue_cards AS card ${selection.waitingOnly ? 'INDEXED BY journal_queue_waiting' : ''}
+      FROM journal_queue_cards AS card
       WHERE card.session_id=? AND card.epoch=?
         AND ${selection.waitingOnly ? "card.state='waiting'" : "card.state IN ('waiting','returned')"}
         ${after ? 'AND (card.position,card.message_id)>(?,?)' : ''}

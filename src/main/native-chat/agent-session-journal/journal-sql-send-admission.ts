@@ -166,6 +166,7 @@ export function applyJournalSqlSendAdmission(
   let queue = false
   let working = false
   let queueBlocksWithoutWaking = false
+  let selectedCard: { position: number; messageId: string } | undefined
   if (operation.fromAgent || !pendingPromptsAllUnanswerableHere(eligibility.prompts)) {
     working = eligibility.prompts.length === 0 && eligibility.work.working()
     queue = eligibility.prompts.length > 0 || working || !!eligibility.pending
@@ -176,9 +177,6 @@ export function applyJournalSqlSendAdmission(
         facts.reopenFloor ?? null,
         []
       ).pauses.some(failureHoldsMail)
-    }
-    if (!queue && input.submissionTag !== undefined && hasJournalLiveEditHold(db, scope, savedAt)) {
-      return empty(taggedContinuationConflictRefusal())
     }
     if (!queue && !facts.noWaitingCards) {
       const next = nextJournalDomainQueueCard(db, scope, {
@@ -196,6 +194,7 @@ export function applyJournalSqlSendAdmission(
         return empty(next)
       }
       queue = next.card !== null
+      selectedCard = next.card ?? undefined
       queueBlocksWithoutWaking =
         next.card !== null && (next.editHeld === true || next.owed === 'stale')
     }
@@ -213,11 +212,12 @@ export function applyJournalSqlSendAdmission(
     return superseded()
   }
   if (input.submissionTag !== undefined) {
-    if (working || eligibility.pending || (queue && !queueBlocksWithoutWaking)) {
-      return superseded()
-    }
-    if (queue) {
-      return empty(taggedContinuationConflictRefusal())
+    const blocked =
+      !working &&
+      !eligibility.pending &&
+      (queueBlocksWithoutWaking || hasJournalLiveEditHold(db, scope, savedAt, selectedCard))
+    if (blocked || queue) {
+      return blocked ? empty(taggedContinuationConflictRefusal()) : superseded()
     }
   }
   if (queue) {

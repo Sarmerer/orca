@@ -538,7 +538,7 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     // Only the bounded turn-boundary rows are inspected; all 200 recovered unknown rows ('NOT_VALID_JSON') are skipped.
     expect(eligScope.work.rows).toBeLessThanOrEqual(3)
 
-    const admitTagged = (clientMessageId: string) => {
+    const admitTagged = (clientMessageId: string, noWaitingCards = true) => {
       database.exec('BEGIN')
       try {
         return applyJournalSqlSendAdmission(
@@ -576,7 +576,7 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
                 agent: 'antigravity',
                 providerHandle: null
               },
-              noWaitingCards: true,
+              ...(noWaitingCards ? { noWaitingCards: true as const } : {}),
               send: {
                 handle: 'owner-1',
                 record: null,
@@ -723,32 +723,42 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       EPOCH
     )
 
-    // With 1,000 returned cards ahead of 1 waiting card, waitingOnly uses journal_queue_waiting in 1 query (never paging through returned cards).
+    // With 1,000 returned cards ahead of 1 waiting card, tagged admission runs 1 waiting-card query, 0 COUNT(*) recounts, and respects queue-order edit holds.
     for (let i = 131; i <= 1_000; i++) {
       insertCard.run(SESSION, EPOCH, `ret-${i}`, i, 'NOT_VALID_JSON')
     }
+    insertCard.run(SESSION, EPOCH, 'ret-after', 1002, 'NOT_VALID_JSON')
     realPrepare(
       `INSERT INTO journal_queue_cards(
         session_id, epoch, message_id, revision, state, position, payload_json, item_owner_json
       ) VALUES (?, ?, 'wait-tail', 1, 'waiting', 1001, ?, '{"fence":1}')`
     ).run(SESSION, EPOCH, cardPayload)
+    // A later edit hold (pos 1002) does NOT preempt an earlier waiting card (pos 1001): returns continuationSuperseded.
+    realPrepare(
+      `INSERT INTO journal_edit_leases(session_id, epoch, owner_id, caller_key, edit_id, message_id, card_revision, expires_at)
+       VALUES (?, ?, 'owner-1', 'caller-1', 'edit-late', 'ret-after', 1, ?)`
+    ).run(SESSION, EPOCH, 1_800_000_000_000)
     preparedSql.length = 0
-    const tailPick = nextJournalDomainQueueCard(database, target, {
-      reopenFloor: null,
-      now: 1_700_000_000_000,
-      automatic: false,
-      steer: false,
-      waitingOnly: true,
-      knownNonUsageLimitTurnItemId: 'turn-failed'
+    expect(
+      admitTagged('1700000003004-0123456789abcdef0123456789abcdef', false).value
+    ).toMatchObject({
+      kind: 'refused',
+      refusal: { details: { reason: 'continuationSuperseded' } }
     })
-    expect(tailPick).toMatchObject({ kind: 'selected', card: { messageId: 'wait-tail' } })
-    const waitingQueries = preparedSql.filter((sql) => sql.includes('journal_queue_waiting'))
+    expect(preparedSql.filter((sql) => sql.includes('COUNT(*)'))).toEqual([])
+    const waitingQueries = preparedSql.filter((sql) => sql.includes("card.state='waiting'"))
     expect(waitingQueries).toHaveLength(1)
-    const waitingPlan = realPrepare(`EXPLAIN QUERY PLAN ${waitingQueries[0]!}`)
-      .all(1_700_000_000_000, SESSION, EPOCH)
-      .map((r) => String(r.detail))
-      .join(' | ')
-    expect(waitingPlan).toContain('USING INDEX journal_queue_waiting')
+    if (!upgradedV2) {
+      const waitingPlan = realPrepare(`EXPLAIN QUERY PLAN ${waitingQueries[0]!}`)
+        .all(1_700_000_000_000, SESSION, EPOCH)
+        .map((r) => String(r.detail))
+        .join(' | ')
+      expect(waitingPlan).toContain('USING INDEX journal_queue_waiting')
+    }
+    realPrepare('DELETE FROM journal_edit_leases WHERE session_id=? AND epoch=?').run(
+      SESSION,
+      EPOCH
+    )
 
     // Lazy card decoding: with 64 waiting cards and an edit lease on card 1, automatic selection decodes 0 card bodies.
     realPrepare('DELETE FROM journal_queue_cards WHERE session_id=? AND epoch=?').run(

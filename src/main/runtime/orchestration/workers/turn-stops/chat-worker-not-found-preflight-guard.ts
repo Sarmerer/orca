@@ -103,11 +103,8 @@ export async function resolveRefusedContinueOutcome(params: {
       { signal: params.preflightSignal }
     )
     .catch(() => null)
-  if (!params.isLiveChat()) {
-    return 'superseded'
-  }
   const liveRes = batch?.results[0]
-  if (liveRes?.kind === 'failed-turn-live' && !liveRes.answer) {
+  if (!params.isLiveChat() || liveRes?.kind !== 'failed-turn-live' || !liveRes.answer) {
     return 'superseded'
   }
   const tagRes = batch?.results[1]
