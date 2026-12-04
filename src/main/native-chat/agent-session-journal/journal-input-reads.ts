@@ -18,7 +18,7 @@ export type JournalInputSingleRead =
   | { kind: 'pending-submissions' }
   | { kind: 'has-pending-submission' }
   | { kind: 'user-stop-unresumed' }
-  | { kind: 'failed-turn-live'; turnItemId: string }
+  | { kind: 'failed-turn-live'; turnItemId: string; ensureWaitingCards?: true }
   | { kind: 'accepted-submissions' }
   | { kind: 'capture-keys'; present: readonly string[] }
   | { kind: 'unsettled-submissions' }
@@ -83,9 +83,9 @@ export type JournalInputSingleReadResult =
         | 'signed-out-at'
         | 'has-pending-submission'
         | 'user-stop-unresumed'
-        | 'failed-turn-live'
       answer: boolean
     }
+  | { kind: 'failed-turn-live'; answer: boolean; waitingCardsPending?: true }
   | { kind: 'submission-with-tag'; messageId: string | null }
   | { kind: 'newest-turn'; turn: AgentJournalTurnLifecycle | null }
   | { kind: 'earlier-operations'; earliestSequence: number | null }

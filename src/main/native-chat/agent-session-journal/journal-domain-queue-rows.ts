@@ -22,7 +22,8 @@ export const SELECT_JOURNAL_DOMAIN_QUEUE_ROW = `SELECT message_id, revision, sta
 
 export function journalDomainQueueSelectSql(
   waitingOnly: boolean,
-  includeClearMember: boolean
+  includeClearMember: boolean,
+  fromClause = 'FROM journal_queue_cards AS card'
 ): string {
   const bodyColumns = waitingOnly
     ? `CASE WHEN json_valid(card.payload_json)
@@ -44,7 +45,7 @@ export function journalDomainQueueSelectSql(
           AND member.message_id=card.message_id) AS clear_member`
               : ''
           }
-      FROM journal_queue_cards AS card`
+      ${fromClause}`
 }
 
 export type JournalDomainQueueCandidate = {

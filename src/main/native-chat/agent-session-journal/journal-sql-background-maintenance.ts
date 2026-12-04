@@ -8,7 +8,7 @@ import { JournalSavedChatConversion } from './journal-saved-chat-conversion'
 import { DeletedChatsDiscardPass } from '../../telemetry/deleted-chats-telemetry'
 import { JournalStoredOutputPass } from './journal-stored-output-pass'
 import { JournalDerivedJsonCleanupPass } from './journal-derived-json-cleanup-pass'
-import { completeJournalPromptEligibility } from './journal-sql-point-request'
+import { createJournalBackfillRunner } from './journal-sql-point-request'
 
 const MINUTE = 60_000
 const COMPACTION_INTERVAL = 6 * 60 * MINUTE
@@ -112,8 +112,7 @@ export class JournalSqlBackgroundMaintenance {
     await this.running
   }
 
-  completePromptEligibility = (sessionId: string, signal?: AbortSignal): Promise<void> =>
-    completeJournalPromptEligibility(this.writer, sessionId, this.stopped.signal, signal)
+  completePromptEligibility = createJournalBackfillRunner(() => this.writer, this.stopped.signal)
 
   async boundary(): Promise<boolean> {
     while (!this.stopped.signal.aborted) {

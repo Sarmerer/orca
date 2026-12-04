@@ -4,6 +4,10 @@ import Database from '../../sqlite/sync-database'
 import { createAgentSessionRecordTablesSql } from './database/journal-database-schema'
 import { migrateJournalDomainSchema } from './database/journal-domain-migrations'
 import { JOURNAL_DOMAIN_SCHEMA_001 } from './database/journal-domain-schema-001'
+import {
+  backfillJournalWaitingCards,
+  journalWaitingCardsReady
+} from './database/journal-waiting-cards-index'
 import { agentSessionRecordFixture } from '../testing/agent-session-record-test-fixture'
 import { deleteJournalDomainChatRowsPage } from './journal-domain-import-discard'
 import { journalDomainInputEligibility } from './journal-domain-input-eligibility'
@@ -706,7 +710,7 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     expect(waitingQueries.every((sql) => sql.includes('AS meta_json'))).toBe(true)
     expect(waitingQueries[0]).toContain('LIMIT 1')
     expect(explain(waitingQueries[0]!, 1_700_000_000_000, SESSION, EPOCH)).toContain(
-      upgradedV2 ? 'USING INDEX journal_queue_order' : 'USING INDEX journal_queue_waiting'
+      upgradedV2 ? 'SEARCH w USING PRIMARY KEY' : 'USING INDEX journal_queue_waiting'
     )
     clearLeases()
     preparedSql.length = 0
@@ -714,6 +718,39 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       admitTagged('1700000003007-0123456789abcdef0123456789abcdef', false).value
     ).toMatchObject(refused('continuationSuperseded'))
     expect(preparedSql.filter((sql) => sql.includes("AND card.state='waiting'"))).toHaveLength(2)
+
+    // Pre-upgrade returned prefix on upgraded v2: 0 startup scan, bounded 256-row backfill, then PK-only waiting lookup (0 returned rows visited).
+    if (upgradedV2) {
+      const preDb = new Database(':memory:')
+      preDb.exec(JOURNAL_DOMAIN_SCHEMA_001)
+      preDb.pragma('user_version = 2')
+      preDb.exec(
+        `INSERT INTO journal_chat_state(session_id,workspace_id,epoch,last_sequence) VALUES('${SESSION}','ws-1','${EPOCH}',10)`
+      )
+      const insPre = preDb.prepare(
+        `INSERT INTO journal_queue_cards(session_id,epoch,message_id,revision,state,position,payload_json) VALUES(?,?,?,1,?,?,?)`
+      )
+      for (let i = 1; i <= 1_000; i++) {
+        insPre.run(SESSION, EPOCH, `pre-ret-${i}`, 'returned', i, 'NOT_VALID_JSON')
+      }
+      insPre.run(SESSION, EPOCH, 'pre-wait', 'waiting', 1_001, cardPayload)
+      migrateJournalDomainSchema(preDb)
+      expect(journalWaitingCardsReady(preDb, SESSION)).toBe(false)
+      let pages = 0
+      while (backfillJournalWaitingCards(preDb, SESSION).more) {
+        pages += 1
+      }
+      expect(pages).toBe(3)
+      expect(journalWaitingCardsReady(preDb, SESSION)).toBe(true)
+      expect(
+        nextJournalDomainQueueCard(preDb, target, {
+          ...baseSel,
+          automatic: false,
+          waitingOnly: true
+        })
+      ).toEqual({ kind: 'selected', card: { position: 1_001, messageId: 'pre-wait' } })
+      preDb.close()
+    }
 
     // Failed-turn invalidation + first-card veto at 100 and 1,000 waiting+returned cards: 1 LIMIT 1 statement, 1 row, <4 KiB, 0 rebuild scans.
     const bigPayload = JSON.stringify({

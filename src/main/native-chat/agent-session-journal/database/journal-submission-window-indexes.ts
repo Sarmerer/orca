@@ -1,5 +1,6 @@
 import type Database from '../../../sqlite/sync-database'
 import { runJournalTransaction } from './journal-database'
+import { resetJournalWaitingIndexCache } from './journal-waiting-cards-index'
 
 /** The queued card a send carried, as the operation window reads it. */
 export const SEND_QUEUED_CARD_SQL = `(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.queuedMessageId') END)`
@@ -88,5 +89,6 @@ export function ensureJournalLookupIndexes(
       ? `${JOURNAL_BASELINE_LOOKUP_INDEXES}${JOURNAL_NEW_DB_ITEMS_INDEXES}${AGENT_SESSION_TAB_LOOKUP_INDEX}`
       : `${JOURNAL_BASELINE_LOOKUP_INDEXES}${AGENT_SESSION_TAB_LOOKUP_INDEX}`
   )
+  resetJournalWaitingIndexCache(db)
   ensureJournalSubmissionTags(db)
 }

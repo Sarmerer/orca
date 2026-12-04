@@ -4,6 +4,10 @@ import {
   hasJournalUnresumedUserStop,
   isJournalFailedTurnStillLive
 } from './journal-domain-submission-tags'
+import {
+  hasJournalWaitingIndex,
+  journalWaitingCardsReady
+} from './database/journal-waiting-cards-index'
 import type {
   JournalInputRead,
   JournalInputReadResult,
@@ -81,11 +85,19 @@ function readInput(
     }
     case 'user-stop-unresumed':
       return { kind: operation.kind, answer: hasJournalUnresumedUserStop(scope.db, scope) }
-    case 'failed-turn-live':
+    case 'failed-turn-live': {
+      const answer = isJournalFailedTurnStillLive(scope.db, scope, operation.turnItemId)
+      const waitingCardsPending =
+        answer &&
+        operation.ensureWaitingCards === true &&
+        !hasJournalWaitingIndex(scope.db) &&
+        !journalWaitingCardsReady(scope.db, scope.sessionId)
       return {
         kind: operation.kind,
-        answer: isJournalFailedTurnStillLive(scope.db, scope, operation.turnItemId)
+        answer,
+        ...(waitingCardsPending ? { waitingCardsPending: true as const } : {})
       }
+    }
     case 'unsettled-submissions':
       return { kind: operation.kind, submissions: [...journalDomainUnsettledInputs(scope)] }
     case 'recoverable-submissions':

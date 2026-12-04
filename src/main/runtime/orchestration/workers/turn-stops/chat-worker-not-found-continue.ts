@@ -220,7 +220,13 @@ async function attemptAutoContinue(
               {
                 kind: 'batch',
                 reads: [
-                  { kind: 'failed-turn-live', turnItemId: request.id },
+                  {
+                    kind: 'failed-turn-live',
+                    turnItemId: request.id,
+                    ...(journal.queuedMessages.waitingCount() !== 0
+                      ? { ensureWaitingCards: true as const }
+                      : {})
+                  },
                   ...(reported === null
                     ? [
                         {

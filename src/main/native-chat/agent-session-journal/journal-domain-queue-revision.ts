@@ -1,4 +1,8 @@
 import type Database from '../../sqlite/sync-database'
+import {
+  hasJournalWaitingIndex,
+  journalWaitingCardsReady
+} from './database/journal-waiting-cards-index'
 
 type Target = { sessionId: string; epoch: string }
 
@@ -26,26 +30,17 @@ export function readJournalDomainQueueRevision(db: Database.Database, sessionId:
   }
 }
 
-const waitingIndexByDb = new WeakMap<Database.Database, boolean>()
-
-function hasJournalWaitingIndex(db: Database.Database): boolean {
-  let has = waitingIndexByDb.get(db)
-  if (has === undefined) {
-    has = Boolean(
-      db
-        .prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='journal_queue_waiting'")
-        .get()
-    )
-    waitingIndexByDb.set(db, has)
-  }
-  return has
-}
-
 export function readJournalDomainWaitingCardCount(
   db: Database.Database,
   sessionId: string,
   epoch: string
 ): number {
+  if (!hasJournalWaitingIndex(db) && journalWaitingCardsReady(db, sessionId)) {
+    const row = db
+      .prepare('SELECT COUNT(*) AS count FROM journal_waiting_cards WHERE session_id=? AND epoch=?')
+      .get(sessionId, epoch)
+    return Number(row?.count ?? 0)
+  }
   const index = hasJournalWaitingIndex(db) ? 'journal_queue_waiting' : 'journal_queue_order'
   const row = db
     .prepare(`SELECT COUNT(*) AS count

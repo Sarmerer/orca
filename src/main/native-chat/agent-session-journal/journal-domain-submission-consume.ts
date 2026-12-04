@@ -17,6 +17,10 @@ import {
   readJournalDomainQueueRow,
   type JournalDomainQueueRow
 } from './journal-domain-queue-rows'
+import {
+  hasJournalWaitingIndex,
+  journalWaitingCardsReady
+} from './database/journal-waiting-cards-index'
 import { agentSessionSendBodyFingerprint } from '../../../shared/agent-session/requests/structured-agent-session-send-mutation'
 import { readJournalDomainQueueFailure } from './journal-domain-queue-failures'
 import { readJournalDomainQueuePauseContext } from './journal-domain-queue-pauses'
@@ -91,9 +95,22 @@ export function nextJournalDomainQueueCard(
 ): JournalDomainQueuePick | JournalDomainQueueSummaryPick {
   const { steer, automatic } = selection
   const pageLimit = 64
+  const useWaitingTable =
+    Boolean(selection.waitingOnly) &&
+    !hasJournalWaitingIndex(db) &&
+    journalWaitingCardsReady(db, target.sessionId)
+  const useWaitingIndex = Boolean(selection.waitingOnly) && hasJournalWaitingIndex(db)
+  const fromClause = useWaitingTable
+    ? `FROM journal_waiting_cards AS w
+      JOIN journal_queue_cards AS card
+        ON card.session_id=w.session_id AND card.epoch=w.epoch AND card.message_id=w.message_id`
+    : useWaitingIndex
+      ? 'FROM journal_queue_cards AS card INDEXED BY journal_queue_waiting'
+      : 'FROM journal_queue_cards AS card'
   const selectCardSql = journalDomainQueueSelectSql(
     Boolean(selection.waitingOnly),
-    Boolean(pauseHead)
+    Boolean(pauseHead),
+    fromClause
   )
   let after: { position: number; messageId: string } | undefined
   let page = 0
@@ -105,14 +122,19 @@ export function nextJournalDomainQueueCard(
     // Probe 1 waiting card first so early-exit vetoes read 1 row; expand to 64 on held prefixes.
     const batchLimit = selection.waitingOnly && page === 0 ? 1 : pageLimit
     page += 1
-    const rows = db
-      .prepare(
-        `${selectCardSql}
+    const querySql = useWaitingTable
+      ? `${selectCardSql}
+      WHERE w.session_id=? AND w.epoch=?
+        ${after ? 'AND (w.position,w.message_id)>(?,?)' : ''}
+        AND card.state='waiting'
+      ORDER BY w.position,w.message_id LIMIT ${batchLimit}`
+      : `${selectCardSql}
       WHERE card.session_id=? AND card.epoch=?
         AND card.state IN ('waiting','returned')${selection.waitingOnly ? " AND card.state='waiting'" : ''}
         ${after ? 'AND (card.position,card.message_id)>(?,?)' : ''}
       ORDER BY card.position,card.message_id LIMIT ${batchLimit}`
-      )
+    const rows = db
+      .prepare(querySql)
       .all(
         selection.now,
         target.sessionId,
