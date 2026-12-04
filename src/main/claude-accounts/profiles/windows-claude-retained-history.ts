@@ -27,7 +27,8 @@ export async function measureWindowsClaudeHistory(
   if (!program) {
     throw new Error('The Windows history measurement helper is unavailable')
   }
-  // The native cursor stops before materializing a wide directory and can exit on cancellation.
+  // Keep this account's scan slot until the child closes, even after a runner timeout.
+  const closed = Promise.withResolvers<void>()
   const result = await runProcess({
     program,
     cwd: dirname(program),
@@ -39,8 +40,9 @@ export async function measureWindowsClaudeHistory(
       maxCursorBytes: WORKSPACE_SPACE_MAX_RETAINED_SCAN_BYTES
     }),
     maxOutputBytes: 1024,
-    signal
-  })
+    signal,
+    onChildTerminated: closed.resolve
+  }).finally(() => closed.promise)
   throwIfSignalAborted(signal)
   const raw = result.stdout.trim()
   const bytes = Number(raw)
