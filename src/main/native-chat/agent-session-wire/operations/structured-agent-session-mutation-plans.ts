@@ -132,7 +132,7 @@ export function sendPlan(
     personsMessage?: true
     beforeRun?: (
       journal: AgentSessionTurnContext['journal'],
-      signal: AbortSignal
+      signal?: AbortSignal
     ) => void | Promise<void>
   }
 ): MutationPlan<AgentSessionSendResult> {

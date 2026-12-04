@@ -11,6 +11,7 @@ import type {
 } from '../../../../shared/agent-session/agent-session-wire'
 import type { AgentJournalMessageItem } from '../../../../shared/agent-session/journal/agent-session-journal-types'
 import type { AgentSessionJournal } from '../../agent-session-journal/journal-store'
+import { RestartContinuationSupersededError } from '../recovery/structured-agent-session-restart-continuation'
 import { runTrackedAgentSessionSend } from './structured-agent-session-message-admitted'
 import type {
   AgentSessionThreadGoalChange,
@@ -73,7 +74,7 @@ export function sendStructuredAgentSessionTurn(
     userSend?: true
     /** Host-origin personal text, including launch prompts; other agents carry from instead. */
     personsMessage?: true
-    beforeRun?: (journal: AgentSessionJournal, signal: AbortSignal) => void | Promise<void>
+    beforeRun?: (journal: AgentSessionJournal, signal?: AbortSignal) => void | Promise<void>
     /** The journal has the message: called as soon as its admission commits. */
     admitted?: () => void
   } & Parameters<typeof runTrackedAgentSessionSend>[2] &
@@ -81,9 +82,10 @@ export function sendStructuredAgentSessionTurn(
   arrival?: Parameters<typeof sendPreparation>[2]
 ): Promise<AgentSessionMutationResult<AgentSessionSendResult>> {
   const plan = sendPlan(params)
-  const preflight = params.beforeRun
-    ? context.acquireAborts.begin(params.envelope.sessionId, false, true)
-    : undefined
+  const preflight =
+    params.submissionTag !== undefined
+      ? context.acquireAborts.begin(params.envelope.sessionId, false, true)
+      : undefined
   const run = runAfterRewindStart(context, caller.callerKey, params.envelope, plan, (selection) =>
     runStructuredAgentSessionMutation(
       context,
@@ -97,7 +99,10 @@ export function sendStructuredAgentSessionTurn(
           if (blocked) {
             return blocked
           }
-          await params.beforeRun?.(ctx.journal, preflight!.signal)
+          await params.beforeRun?.(ctx.journal, preflight?.signal)
+          if (preflight?.signal.aborted) {
+            throw new RestartContinuationSupersededError()
+          }
           return runTrackedAgentSessionSend(context.deps, record, params, caller, ctx, () =>
             admitStructuredAgentSessionSend(context, ctx, params)
           )

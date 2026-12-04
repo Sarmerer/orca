@@ -48,7 +48,8 @@ export async function runTrackedAgentSessionSend(
   send: () => Promise<TurnOutcome<AgentSessionSendResult>>
 ): Promise<TurnOutcome<AgentSessionSendResult>> {
   const id = params.envelope.clientOperationId
-  if (params.userSend && !params.body.command) {
+  const tracked = Boolean(params.userSend && !params.body.command)
+  if (tracked) {
     rememberNativeChatPrompt(
       ctx.journal,
       id,
@@ -61,12 +62,16 @@ export async function runTrackedAgentSessionSend(
     const sent = await sendTellingAdmitted(deps, record, params, ctx, send)
     if (sent.ok) {
       params.admitted?.()
-    } else {
+    } else if (tracked) {
       forgetNativeChatPrompt(ctx.journal, id)
     }
     return sent
   } catch (error) {
-    if (!(await ctx.journal.reads.submission(id)) && !(await ctx.journal.queuedMessages.get(id))) {
+    if (
+      tracked &&
+      !(await ctx.journal.reads.submission(id)) &&
+      !(await ctx.journal.queuedMessages.get(id))
+    ) {
       forgetNativeChatPrompt(ctx.journal, id)
     }
     throw error
