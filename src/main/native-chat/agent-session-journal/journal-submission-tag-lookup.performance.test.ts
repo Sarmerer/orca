@@ -583,7 +583,7 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
                 record: {
                   currentFence: 1,
                   ownerObservation: {
-                    claimStatus: 'claimed',
+                    claimStatus: 'live',
                     handoffStage: null,
                     unreconciled: false
                   }
@@ -711,7 +711,7 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       refusal: { details: { reason: 'continuationSuperseded' } }
     })
     expect(preparedSql.filter((sql) => sql.includes('journal_submission_recovery'))).toEqual([])
-    // With 100 legacy-fence unrecovered unknown rows, live tagged admission still succeeds with 0 recovery scans (uses journal_submission_latest_fence).
+    // With 100 legacy-fence unrecovered unknown rows + same-fence settled rows, live tagged admission uses journal_submission_recovery with 0 legacy payload decodes.
     realPrepare(
       "DELETE FROM journal_items WHERE session_id=? AND epoch=? AND item_id='turn-newer'"
     ).run(SESSION, EPOCH)
@@ -719,8 +719,9 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     expect(admitTagged('1700000003005-0123456789abcdef0123456789abcdef').value).toMatchObject({
       kind: 'admitted'
     })
-    expect(preparedSql.filter((sql) => sql.includes('journal_submission_recovery'))).toEqual([])
-    expect(preparedSql.some((sql) => sql.includes('journal_submission_latest_fence'))).toBe(true)
+    const recoveryQueries = preparedSql.filter((sql) => sql.includes('journal_submission_recovery'))
+    expect(recoveryQueries).toHaveLength(1)
+    expect(recoveryQueries[0]).toContain('dispatch_fence>=?')
     realPrepare(
       "DELETE FROM journal_submission_attempts WHERE session_id=? AND epoch=? AND message_id LIKE 'unrec-%'"
     ).run(SESSION, EPOCH)

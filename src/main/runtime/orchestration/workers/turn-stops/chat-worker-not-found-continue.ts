@@ -270,19 +270,24 @@ async function attemptAutoContinue(
       }
     })
     if (!result.ok) {
-      return result.refusal.details?.reason === 'continuationSuperseded' || !isLiveChat()
-        ? 'superseded'
-        : await resolveRefusedContinueOutcome({
-            sessionId,
-            requestId: request.id,
-            prior,
-            continueFingerprint,
-            dispatchHex,
-            turnHex,
-            preflightSignal: input.preflightSignal,
-            isLiveChat,
-            notifyNoticeRetry: () => notifyContinued('notice retry')
-          })
+      if (result.refusal.details?.reason === 'continuationSuperseded' || !isLiveChat()) {
+        return 'superseded'
+      }
+      // Writer already verified isJournalTaggedContinuationAdmissible atomically before returning claimConflicted.
+      if (result.refusal.details?.reason === 'claimConflicted') {
+        return 'refused'
+      }
+      return await resolveRefusedContinueOutcome({
+        sessionId,
+        requestId: request.id,
+        prior,
+        continueFingerprint,
+        dispatchHex,
+        turnHex,
+        preflightSignal: input.preflightSignal,
+        isLiveChat,
+        notifyNoticeRetry: () => notifyContinued('notice retry')
+      })
     }
     if ('queued' in result.value) {
       return 'superseded'

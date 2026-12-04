@@ -111,7 +111,7 @@ export const taggedContinuationConflictRefusal = () => ({
   )
 })
 
-/** Checks live-fence owed sends via journal_submission_latest_fence without scanning legacy fences. */
+/** Checks live-fence owed sends via journal_submission_recovery without scanning settled sends or decoding legacy fences. */
 export function hasJournalTaggedContinuationWork(
   db: Database.Database,
   scope: JournalSqlScope,
@@ -138,9 +138,10 @@ export function hasJournalTaggedContinuationWork(
   }
   const rows = db
     .prepare(
-      `SELECT payload_json FROM journal_submission_attempts INDEXED BY journal_submission_latest_fence
-       WHERE session_id=? AND epoch=? AND current=1 AND dispatch_fence>=?
-         AND (dispatch_state='pending' OR (dispatch_state='unknown' AND recovered=0))`
+      `SELECT payload_json FROM journal_submission_attempts INDEXED BY journal_submission_recovery
+       WHERE session_id=? AND epoch=? AND current=1
+         AND (dispatch_state='pending' OR (dispatch_state='unknown' AND recovered=0))
+         AND dispatch_fence>=?`
     )
     .all(...scope.prefix, work.liveFence)
   return rows.some((row) => {
