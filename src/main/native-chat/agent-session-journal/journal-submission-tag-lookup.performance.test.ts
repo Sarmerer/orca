@@ -3,6 +3,7 @@ import Database from '../../sqlite/sync-database'
 import { migrateJournalDomainSchema } from './database/journal-domain-migrations'
 import { JOURNAL_DOMAIN_SCHEMA_001 } from './database/journal-domain-schema-001'
 import { deleteJournalDomainChatRowsPage } from './journal-domain-import-discard'
+import { journalDomainInputEligibility } from './journal-domain-input-eligibility'
 import { pruneJournalDomainRetiredPage } from './journal-domain-maintenance'
 import { readJournalDomainUserStopInForce } from './journal-domain-queue-reads'
 import { nextJournalDomainQueueCard } from './journal-domain-submission-consume'
@@ -465,6 +466,41 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       answer: false
     })
     expect(sentAfterScope.work.rows).toBe(0)
+
+    // Send-admission eligibility skips recovered unknown sends when handover is unread.
+    const insertRecoveredUnknown = realPrepare(
+      `INSERT INTO journal_submission_attempts(
+        session_id, epoch, message_id, attempt_sequence, attempt_index, current, item_id,
+        ordinal, submitted_at, fingerprint, dispatch_state, recovered, admitted_personal, payload_json
+      ) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, ?, 'unknown', 1, 0, 'NOT_VALID_JSON')`
+    )
+    for (let i = 1; i <= 200; i++) {
+      insertRecoveredUnknown.run(
+        SESSION,
+        EPOCH,
+        `unk-${i}`,
+        i + 500,
+        `orca:unk-${i}`,
+        i + 500,
+        i + 500,
+        FINGERPRINT
+      )
+    }
+    const eligScope = new JournalSqlScope(database, SESSION, EPOCH)
+    const elig = journalDomainInputEligibility(eligScope, {
+      handle: 'owner-1',
+      record: null,
+      operationalRevision: 1,
+      openedThrough: { epoch: EPOCH, sequence: 0 },
+      handingOver: [],
+      continuingUnadmitted: [],
+      finalizing: []
+    })
+    expect(elig.work.owesAnySend()).toBe(false)
+    expect(elig.prompts).toEqual([])
+    expect(elig.pending).toBeUndefined()
+    // Only the single turn row is inspected; all 200 recovered unknown rows ('NOT_VALID_JSON') are skipped.
+    expect(eligScope.work.rows).toBe(1)
 
     // Lazy card decoding: with 64 waiting cards and an edit lease on card 1, automatic selection decodes 0 card bodies.
     realPrepare('DELETE FROM journal_queue_cards WHERE session_id=? AND epoch=?').run(
