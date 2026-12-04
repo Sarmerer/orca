@@ -9,7 +9,6 @@ import type {
 import type { JournalRow } from './durable-rows/journal-row-schema'
 import { resolveJournalWriterStoreMutation } from './journal-writer-store-mutation'
 import { commitAgentSessionPublicationFence } from '../../runtime/agent-session/agent-session-publication-fence'
-import { invalidateUpgradedWaitingCache } from './journal-domain-queue-revision'
 import { markJournalChatForgotten } from './journal-forgotten-chats'
 import { absorbForgottenJournalLegacyChat } from './database/journal-legacy-compare'
 import { forgetJournalConnectorReplies } from './connector-replies/journal-connector-replies'
@@ -44,7 +43,6 @@ export function applyJournalWriterStoreEffect(
           : []
       : []
   for (const sessionId of forgotten) {
-    invalidateUpgradedWaitingCache(db, sessionId)
     markJournalChatForgotten(db, sessionId)
     absorbForgottenJournalLegacyChat(db, sessionId)
     // Its connector requests are owed an outcome still: the chat no longer has them.

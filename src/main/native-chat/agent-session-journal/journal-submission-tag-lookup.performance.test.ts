@@ -8,13 +8,7 @@ import { agentSessionRecordFixture } from '../testing/agent-session-record-test-
 import { deleteJournalDomainChatRowsPage } from './journal-domain-import-discard'
 import { journalDomainInputEligibility } from './journal-domain-input-eligibility'
 import { pruneJournalDomainRetiredPage } from './journal-domain-maintenance'
-import {
-  beginUpgradedWaitingCommand,
-  clearUpgradedWaitingCache,
-  finishJournalDomainWaitingCardCount,
-  readJournalDomainQueueRevision,
-  readUpgradedWaitingCardIds
-} from './journal-domain-queue-revision'
+import { invalidateJournalDomainQueue } from './journal-domain-queue-revision'
 import { readJournalDomainUserStopInForce } from './journal-domain-queue-reads'
 import { nextJournalDomainQueueCard } from './journal-domain-submission-consume'
 import { readJournalSqlInput } from './journal-sql-input-reads'
@@ -690,40 +684,18 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     }
     insertTailWait.run(SESSION, EPOCH, 'wait-tail-65', 2065, cardPayload)
     insertLease.run(SESSION, EPOCH, 'edit-late', 'ret-after', 1_800_000_000_000)
-    const rev = readJournalDomainQueueRevision(database, SESSION)
     const clearCards = () =>
       realPrepare('DELETE FROM journal_queue_cards WHERE session_id=? AND epoch=?').run(
         SESSION,
         EPOCH
       )
-    const countWaiting = (
-      op: string,
-      cards: { messageId: string; position: number; state: string }[] = [],
-      prior = rev.revision
-    ) => finishJournalDomainWaitingCardCount(database, SESSION, rev, op, cards, undefined, prior)
     const baseSel = { reopenFloor: null, now: 1_700_000_000_000, steer: false }
-    const pickWaiting = (ids?: readonly string[]) =>
+    const pickWaiting = () =>
       nextJournalDomainQueueCard(database, target, {
         ...baseSel,
         automatic: false,
-        waitingOnly: true,
-        ...(ids ? { waitingCardIds: ids } : {})
+        waitingOnly: true
       })
-    expect(countWaiting('open')).toBe(65)
-    preparedSql.length = 0
-    expect(
-      countWaiting('queue-update', [{ messageId: 'wait-tail', position: 1001, state: 'waiting' }])
-    ).toBe(65)
-    expect(preparedSql.filter((sql) => sql.includes('SELECT message_id'))).toEqual([])
-    if (upgradedV2) {
-      expect(preparedSql).toEqual([])
-      const warmIds = readUpgradedWaitingCardIds(database, SESSION, EPOCH)
-      expect(readUpgradedWaitingCardIds(database, SESSION, EPOCH)).toBe(warmIds)
-      preparedSql.length = 0
-      beginUpgradedWaitingCommand(database, SESSION, 'item')()
-      beginUpgradedWaitingCommand(database, SESSION, 'steps')()
-      expect(preparedSql).toEqual([])
-    }
     preparedSql.length = 0
     expect(
       admitTagged('1700000003004-0123456789abcdef0123456789abcdef', false).value
@@ -732,74 +704,46 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     const waitingQueries = preparedSql.filter((sql) => sql.includes("AND card.state='waiting'"))
     expect(waitingQueries).toHaveLength(2)
     expect(waitingQueries.every((sql) => sql.includes('AS meta_json'))).toBe(true)
-    if (upgradedV2) {
-      expect(waitingQueries[0]).toContain('AND card.message_id IN (?)')
-      const pkPlan = explain(waitingQueries[0]!, 1_700_000_000_000, SESSION, EPOCH, 'wait-tail')
-      expect(pkPlan).toContain('sqlite_autoindex_journal_queue_cards_1')
-      expect(pkPlan).not.toContain('TEMP B-TREE')
-    } else {
-      expect(waitingQueries[0]).toContain('LIMIT 1')
-      expect(explain(waitingQueries[0]!, 1_700_000_000_000, SESSION, EPOCH)).toContain(
-        'USING INDEX journal_queue_waiting'
-      )
-    }
+    expect(waitingQueries[0]).toContain('LIMIT 1')
+    expect(explain(waitingQueries[0]!, 1_700_000_000_000, SESSION, EPOCH)).toContain(
+      upgradedV2 ? 'USING INDEX journal_queue_order' : 'USING INDEX journal_queue_waiting'
+    )
     clearLeases()
     preparedSql.length = 0
     expect(
       admitTagged('1700000003007-0123456789abcdef0123456789abcdef', false).value
     ).toMatchObject(refused('continuationSuperseded'))
     expect(preparedSql.filter((sql) => sql.includes("AND card.state='waiting'"))).toHaveLength(2)
-    if (upgradedV2) {
-      expect(countWaiting('queue-hold', [], rev.revision + 99)).toBe(65)
-    }
 
-    // Early-exit byte contract + UTF-8 BINARY tie-breaker + >1,000-deep JSON fallback.
-    clearCards()
+    // Failed-turn invalidation + first-card veto at 100 and 1,000 waiting+returned cards: 1 LIMIT 1 statement, 1 row, <4 KiB, 0 rebuild scans.
     const bigPayload = JSON.stringify({
       ...JSON.parse(cardPayload),
       body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'x'.repeat(65_536) }] }
     })
-    const [uHigh, uBmp] = ['\u{10000}', '\uE000']
-    insertTailWait.run(SESSION, EPOCH, uHigh, 1, bigPayload)
-    insertTailWait.run(SESSION, EPOCH, uBmp, 1, bigPayload)
-    for (let i = 2; i <= 64; i++) {
-      insertCard.run(SESSION, EPOCH, `ret-early-${i}`, i, 'NOT_VALID_JSON')
-      insertTailWait.run(SESSION, EPOCH, `wait-big-${i}`, 64 + i, bigPayload)
+    for (const n of [100, 1_000]) {
+      clearCards()
+      for (let i = 1; i <= n; i++) {
+        insertTailWait.run(SESSION, EPOCH, `wait-big-${i}`, i, bigPayload)
+        insertCard.run(SESSION, EPOCH, `ret-big-${i}`, n + i, 'NOT_VALID_JSON')
+      }
+      invalidateJournalDomainQueue(database, target)
+      preparedSql.length = 0
+      expect(
+        admitTagged(
+          `1700000004${String(n).padStart(3, '0')}-0123456789abcdef0123456789abcdef`,
+          false
+        ).value
+      ).toMatchObject(refused('continuationSuperseded'))
+      expect(preparedSql.filter((sql) => sql.includes('SELECT message_id, position'))).toEqual([])
+      const vetoQueries = preparedSql.filter((sql) => sql.includes("AND card.state='waiting'"))
+      expect(vetoQueries).toHaveLength(1)
+      const vetoRows = realPrepare(vetoQueries[0]!).all(1_700_000_000_000, SESSION, EPOCH)
+      expect(vetoRows).toHaveLength(1)
+      expect(vetoRows[0]?.payload_json).toBeNull()
+      expect(Buffer.byteLength(JSON.stringify(vetoRows), 'utf8')).toBeLessThan(4096)
     }
-    expect(countWaiting('open')).toBe(65)
-    if (upgradedV2) {
-      const pair = (state: string) => [
-        { messageId: uHigh, position: 1, state },
-        { messageId: uBmp, position: 1, state }
-      ]
-      expect(countWaiting('queue-withdraw', pair('withdrawn'))).toBe(63)
-      expect(countWaiting('queue-insert', pair('waiting'))).toBe(65)
-      expect(readUpgradedWaitingCardIds(database, SESSION, EPOCH)?.slice(0, 2)).toEqual([
-        uBmp,
-        uHigh
-      ])
-    }
-    preparedSql.length = 0
-    expect(pickWaiting(readUpgradedWaitingCardIds(database, SESSION, EPOCH))).toEqual({
-      kind: 'selected',
-      card: { position: 1, messageId: uBmp }
-    })
-    const earlyQueries = preparedSql.filter((sql) => sql.includes("AND card.state='waiting'"))
-    expect(earlyQueries).toHaveLength(1)
-    const earlyRow = realPrepare(earlyQueries[0]!).all(
-      1_700_000_000_000,
-      SESSION,
-      EPOCH,
-      ...(upgradedV2 ? [uBmp] : [])
-    )
-    expect(earlyRow).toHaveLength(1)
-    expect(earlyRow[0]?.payload_json).toBeNull()
-    expect(Buffer.byteLength(JSON.stringify(earlyRow), 'utf8')).toBeLessThan(4096)
-    insertTailWait.run(SESSION, EPOCH, 'wait-held-0', 0, heldPayload)
-    expect(pickWaiting(upgradedV2 ? ['wait-held-0', uHigh, uBmp] : undefined)).toEqual({
-      kind: 'selected',
-      card: { position: 1, messageId: uBmp }
-    })
+
+    // >1,000-deep JSON payload falls back cleanly without SQLite malformed-JSON error.
     let deep: unknown = null
     for (let i = 0; i < 1_005; i++) {
       deep = [deep]
@@ -814,28 +758,10 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     })
     clearCards()
     insertTailWait.run(SESSION, EPOCH, 'wait-deep', 1, deepPayload)
-    expect(pickWaiting(upgradedV2 ? ['wait-deep'] : undefined)).toEqual({
+    expect(pickWaiting()).toEqual({
       kind: 'selected',
       card: { position: 1, messageId: 'wait-deep' }
     })
-    if (upgradedV2) {
-      // Upgraded v2 tail append mutates in place (0 copies at 100 & 1,000 cards) and recovers on rollback clear.
-      for (const n of [100, 1_000]) {
-        clearCards()
-        for (let i = 1; i <= n; i++) {
-          insertTailWait.run(SESSION, EPOCH, `w-${i}`, i, cardPayload)
-        }
-        expect(countWaiting('open')).toBe(n)
-        const beforeIds = readUpgradedWaitingCardIds(database, SESSION, EPOCH)
-        const tail = [{ messageId: `w-${n + 1}`, position: n + 1, state: 'waiting' }]
-        expect(countWaiting('queue-insert', tail)).toBe(n + 1)
-        const afterIds = readUpgradedWaitingCardIds(database, SESSION, EPOCH)
-        expect(afterIds).toBe(beforeIds)
-        expect(afterIds?.at(-1)).toBe(`w-${n + 1}`)
-        clearUpgradedWaitingCache(database)
-        expect(readUpgradedWaitingCardIds(database, SESSION, EPOCH)).toHaveLength(n)
-      }
-    }
 
     // Lazy card decoding: with 64 waiting cards and an edit lease on card 1, automatic selection decodes 0 card bodies.
     clearCards()

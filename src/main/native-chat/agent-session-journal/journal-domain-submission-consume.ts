@@ -17,7 +17,6 @@ import {
   readJournalDomainQueueRow,
   type JournalDomainQueueRow
 } from './journal-domain-queue-rows'
-import { compareSqliteBinaryText } from './journal-domain-queue-revision'
 import { agentSessionSendBodyFingerprint } from '../../../shared/agent-session/requests/structured-agent-session-send-mutation'
 import { readJournalDomainQueueFailure } from './journal-domain-queue-failures'
 import { readJournalDomainQueuePauseContext } from './journal-domain-queue-pauses'
@@ -51,8 +50,6 @@ type JournalDomainQueueSelection = {
   knownNonUsageLimitTurnItemId?: string
   /** Skip returned cards via journal_queue_waiting when the caller checks live edit holds separately. */
   waitingOnly?: boolean
-  /** Complete ordered waiting card IDs from writer-local upgraded v2 cache, resolving waiting cards via PK without scanning returned gaps. */
-  waitingCardIds?: readonly string[]
 }
 
 export type JournalDomainQueuePick =
@@ -99,7 +96,6 @@ export function nextJournalDomainQueueCard(
     Boolean(pauseHead)
   )
   let after: { position: number; messageId: string } | undefined
-  let waitingIndex = 0
   let page = 0
   let pastUnavailableMail = false
   let sawEditHeld = false
@@ -109,47 +105,21 @@ export function nextJournalDomainQueueCard(
     // Probe 1 waiting card first so early-exit vetoes read 1 row; expand to 64 on held prefixes.
     const batchLimit = selection.waitingOnly && page === 0 ? 1 : pageLimit
     page += 1
-    const batchIds = selection.waitingCardIds?.slice(waitingIndex, waitingIndex + batchLimit)
-    if (batchIds !== undefined) {
-      if (batchIds.length === 0) {
-        return { kind: 'selected', card: null }
-      }
-      waitingIndex += batchIds.length
-    }
-    const rows =
-      batchIds !== undefined
-        ? db
-            .prepare(
-              `${selectCardSql}
-      WHERE card.session_id=? AND card.epoch=?
-        AND card.message_id IN (${batchIds.map(() => '?').join(',')}) AND card.state='waiting'`
-            )
-            .all(selection.now, target.sessionId, target.epoch, ...batchIds)
-        : db
-            .prepare(
-              `${selectCardSql}
+    const rows = db
+      .prepare(
+        `${selectCardSql}
       WHERE card.session_id=? AND card.epoch=?
         AND card.state IN ('waiting','returned')${selection.waitingOnly ? " AND card.state='waiting'" : ''}
         ${after ? 'AND (card.position,card.message_id)>(?,?)' : ''}
       ORDER BY card.position,card.message_id LIMIT ${batchLimit}`
-            )
-            .all(
-              selection.now,
-              target.sessionId,
-              target.epoch,
-              ...(after ? [after.position, after.messageId] : [])
-            )
-    if (batchIds !== undefined && rows.length > 1) {
-      rows.sort(
-        (a, b) =>
-          Number(a.position) - Number(b.position) ||
-          compareSqliteBinaryText(String(a.message_id), String(b.message_id))
       )
-    }
+      .all(
+        selection.now,
+        target.sessionId,
+        target.epoch,
+        ...(after ? [after.position, after.messageId] : [])
+      )
     if (rows.length === 0) {
-      if (batchIds !== undefined) {
-        continue
-      }
       return { kind: 'selected', card: null }
     }
     const resolveCachedUsageLimit = (turnItemId: string): boolean => {
@@ -272,7 +242,7 @@ export function nextJournalDomainQueueCard(
         ...(sawEditHeld ? { editHeld: true } : {})
       }
     }
-    if (batchIds === undefined && rows.length < batchLimit) {
+    if (rows.length < batchLimit) {
       return { kind: 'selected', card: null }
     }
   }

@@ -833,7 +833,7 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     const h = await createSupervisedHarness()
     // Nonmatching Antigravity failure must not wake journal activity tracking or child-work reads.
     const nonMatching = await h.appendFailedTurnFromNotice('turn-0', '\u26a0 INTERNAL (code 500)')
-    await h.host.sessions.get(WORKER)?.activityRead
+    await h.host.collaboratorsForTests().sessions.get(WORKER)?.activityRead
     const setActive = vi.spyOn(h.host.deps.journalDatabase, 'setSessionActive')
     const holdActivity = vi.spyOn(h.host.deps.journalDatabase, 'holdActivity')
     await escalateChatWorkerError(nonMatching.failure, h.deps)

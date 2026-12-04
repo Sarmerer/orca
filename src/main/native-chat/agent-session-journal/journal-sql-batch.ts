@@ -1,7 +1,6 @@
 import type Database from '../../sqlite/sync-database'
 import { storageCapacityErrorCode } from '../../../shared/errors/storage-capacity-error'
 import { isSqliteDriverError } from '../../sqlite/sqlite-read-failure'
-import { clearUpgradedWaitingCache } from './journal-domain-queue-revision'
 import { settleJournalLazyOutputs } from './journal-stored-output'
 
 export type JournalSqlBatchOutcome<Value> =
@@ -101,7 +100,6 @@ export class JournalSqlBatch {
           }
           // Failure here escapes to the outer rollback; no earlier success is then acknowledged.
           this.db.exec('ROLLBACK TO journal_command; RELEASE journal_command')
-          clearUpgradedWaitingCache(this.db)
           outcomes.push({ committed: false, error })
         }
       }
@@ -118,7 +116,6 @@ export class JournalSqlBatch {
           rollback = error
         }
       }
-      clearUpgradedWaitingCache(this.db)
       // A COMMIT is settled only when SQLite itself rejected it and the rollback is confirmed.
       const indeterminate = rollback || (committing && !(rolledBack && isSqliteDriverError(cause)))
       failed = new JournalSqlBatchError(

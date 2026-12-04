@@ -1,4 +1,3 @@
-import { invalidateUpgradedWaitingCache } from './journal-domain-queue-revision'
 import { JOURNAL_EPOCH_TABLES } from './journal-domain-maintenance'
 import { journalForkStageHeld } from './journal-fork-stage-state'
 import type Database from '../../sqlite/sync-database'
@@ -28,7 +27,6 @@ export function deleteJournalDomainChatRowsPage(
   db: Database.Database,
   sessionId: string
 ): { more: boolean; bytes: number } {
-  invalidateUpgradedWaitingCache(db, sessionId)
   const start = performance.now()
   let deleted = 0
   let bytes = 0

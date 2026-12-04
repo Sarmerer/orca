@@ -8,8 +8,8 @@ import type { JournalWriterCommand } from './journal-writer-command'
 import type { JournalWriterCommit, JournalWriterPublication } from './journal-writer-changes'
 import { applyJournalWriterEffect, type JournalWriterCoordinate } from './journal-writer-effects'
 import {
-  finishJournalDomainWaitingCardCount,
-  readJournalDomainQueueRevision
+  readJournalDomainQueueRevision,
+  readJournalDomainWaitingCardCount
 } from './journal-domain-queue-revision'
 
 export function finishJournalSqlCommand(
@@ -79,14 +79,7 @@ export function finishJournalSqlCommand(
         ? 0
         : undefined
       : commandMayChangeWaitingCards(command.operation.kind, result.cards.length)
-        ? finishJournalDomainWaitingCardCount(
-            db,
-            command.target.sessionId,
-            queue,
-            command.operation.kind,
-            result.cards,
-            result.placements
-          )
+        ? readJournalDomainWaitingCardCount(db, command.target.sessionId, queue.epoch)
         : undefined
   return {
     cursor,
