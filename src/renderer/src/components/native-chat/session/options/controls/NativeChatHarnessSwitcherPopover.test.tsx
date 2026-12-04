@@ -460,19 +460,6 @@ it('keeps the session list and its typed search when agents arrive after a cold 
   expect(screen.getByRole<HTMLInputElement>('combobox').value).toBe('opus')
 })
 
-it('focuses a requested option that renders after the picker opened, not only one there at open', async () => {
-  const request = { id: 'effort', consume: noop }
-  // A cold open lists the session's own options, whose levels arrive after its model.
-  const view = render(<Harness onCommitRows={noop} entries={[]} pickerRequest={request} />)
-  expect(document.activeElement?.closest('[data-option-id="effort"]')).toBeNull()
-  await act(async () => {
-    view.rerender(
-      <Harness onCommitRows={noop} entries={[]} pickerRequest={request} lateOptions={[EFFORT]} />
-    )
-  })
-  expect(document.activeElement?.closest('[data-option-id="effort"]')).toBeTruthy()
-})
-
 it('clears the search when Cancel returns the pane to the running agent', async () => {
   render(<Harness onCommitRows={noop} picked={{ agent: 'codex' }} />)
   await act(async () => {
@@ -485,19 +472,6 @@ it('clears the search when Cancel returns the pane to the running agent', async 
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   })
   expect(document.querySelector('[data-match]')).toBeNull()
-})
-
-it('leaves focus where the user moved it when a requested option renders late', async () => {
-  const request = { id: 'effort', consume: noop }
-  const view = render(<Harness onCommitRows={noop} entries={[]} pickerRequest={request} />)
-  const tab = screen.getAllByRole('tab')[0]
-  act(() => tab.focus())
-  await act(async () => {
-    view.rerender(
-      <Harness onCommitRows={noop} entries={[]} pickerRequest={request} lateOptions={[EFFORT]} />
-    )
-  })
-  expect(document.activeElement).toBe(tab)
 })
 
 it("keeps a staged chat-only level when a search result's agent defaults to the terminal", async () => {
@@ -540,25 +514,6 @@ it("keeps a staged chat-only level when a search result's agent defaults to the 
   )
 })
 
-it('drops a requested option when the picker closes before its control renders', async () => {
-  const request = { id: 'effort', consume: noop }
-  const view = render(<Harness onCommitRows={noop} entries={[]} pickerRequest={request} />)
-  const trigger = document.querySelector<HTMLElement>('[aria-expanded="true"]')
-  await act(async () => {
-    fireEvent.click(trigger!)
-  })
-  expect(document.querySelector('[data-agent-launch-picker]')).toBeNull()
-  await act(async () => {
-    fireEvent.click(trigger!)
-  })
-  await act(async () => {
-    view.rerender(
-      <Harness onCommitRows={noop} entries={[]} pickerRequest={request} lateOptions={[EFFORT]} />
-    )
-  })
-  expect(document.activeElement?.closest('[data-option-id="effort"]')).toBeNull()
-})
-
 it("chooses the live chat's list again when it returns from another agent's pane", async () => {
   const loading = { ...entry('claude', 'Claude'), catalogRead: 'pending' as const }
   render(
@@ -572,33 +527,6 @@ it("chooses the live chat's list again when it returns from another agent's pane
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   })
   expect(screen.getByPlaceholderText('Search Claude models…')).toBeTruthy()
-})
-
-it("drops a requested option when another agent's pane is shown before it renders", async () => {
-  const request = { id: 'effort', consume: noop }
-  const loading = { ...entry('claude', 'Claude'), catalogRead: 'pending' as const }
-  const entries = [loading, entry('codex', 'Codex')]
-  const view = render(
-    <Harness onCommitRows={noop} entries={entries} pickerRequest={request} working />
-  )
-  await act(async () => {
-    fireEvent.click(screen.getByRole('tab', { name: 'Codex' }))
-  })
-  await act(async () => {
-    fireEvent.click(screen.getByRole('tab', { name: 'Claude' }))
-  })
-  await act(async () => {
-    view.rerender(
-      <Harness
-        onCommitRows={noop}
-        entries={entries}
-        pickerRequest={request}
-        lateOptions={[EFFORT]}
-        working
-      />
-    )
-  })
-  expect(document.activeElement?.closest('[data-option-id="effort"]')).toBeNull()
 })
 
 it("keeps a requested option's focus when the pane's search mounts after it", async () => {

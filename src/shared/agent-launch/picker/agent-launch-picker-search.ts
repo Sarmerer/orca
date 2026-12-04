@@ -159,22 +159,29 @@ export function searchAgentPickerModels(
     return []
   }
   // Other agents' model matches keep their slots; named agents share the rest evenly (one each in turn).
-  const setups = searchAgentPickerSetups(entries, query, Math.min(24, limit))
+  const namedEntries = filterAgentPickerEntries(entries, query).filter(
+    (entry) => entry.surfaces.length
+  )
+  // A named agent's plain model rows come from its own list, so they take no reserved slot.
+  const namedAgents = new Set(namedEntries.map((entry) => entry.agent))
+  const setups = searchAgentPickerSetups(
+    entries.filter((entry) => !namedAgents.has(entry.agent)),
+    query,
+    Math.min(24, limit)
+  )
   const namedLimit = limit - setups.length
-  const lists = filterAgentPickerEntries(entries, query)
-    .filter((entry) => entry.surfaces.length)
-    .map((entry) => {
-      const models: AgentPickerModel[] = []
-      for (const model of pickerModels(entry)) {
-        if (models.length >= namedLimit) {
-          break
-        }
-        if (!model.hidden) {
-          models.push(model)
-        }
+  const lists = namedEntries.map((entry) => {
+    const models: AgentPickerModel[] = []
+    for (const model of pickerModels(entry)) {
+      if (models.length >= namedLimit) {
+        break
       }
-      return { entry, models, taken: 0 }
-    })
+      if (!model.hidden) {
+        models.push(model)
+      }
+    }
+    return { entry, models, taken: 0 }
+  })
   let total = 0
   while (total < namedLimit && lists.some((list) => list.taken < list.models.length)) {
     for (const list of lists) {
@@ -189,13 +196,5 @@ export function searchAgentPickerModels(
       .slice(0, taken)
       .map((model) => ({ entry, model, choices: { model: model.id }, label: model.label }))
   )
-  // A named agent's rows already list its models; a setup row naming one again would repeat it.
-  const listed = new Set(named.map(({ entry, model }) => `${entry.agent}\u0000${model.id}`))
-  return [
-    ...named,
-    ...setups.filter(
-      ({ entry, model, choices }) =>
-        choices.options?.effort !== undefined || !listed.has(`${entry.agent}\u0000${model.id}`)
-    )
-  ]
+  return [...named, ...setups]
 }

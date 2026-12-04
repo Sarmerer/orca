@@ -14,7 +14,7 @@ import { agentPickerPanelArguments } from '../../../../shared/agent-launch/picke
 import { isFastServiceTier } from '../../../../shared/agent-session/options/model-catalog/structured-agent-session-discovered-model'
 import { nativeChatSessionChoiceShortLabel } from '../../../../shared/native-chat/input/session-options/native-chat-session-option-labels'
 import { sayNativeChatSessionOptionTranslated as say } from '../native-chat/session/options/controls/native-chat-session-option-labels-text'
-import { useSyncExternalStore } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 import {
   agentPickerEntryOptions,
   agentPickerModels
@@ -31,6 +31,14 @@ import {
 } from './agent-launch-setup-option-rows'
 
 /** What the setup pane shows for one agent's draft: its models, current model and option rows. */
+/** The panel's setup state, kept across renders that change neither: typing a search re-renders the panel, and a wide catalog is costly to project. */
+export function useAgentLaunchSetupState(
+  ...args: Parameters<typeof agentLaunchSetupState>
+): ReturnType<typeof agentLaunchSetupState> {
+  const [entry, draft, disabled] = args
+  return useMemo(() => agentLaunchSetupState(entry, draft, disabled), [entry, draft, disabled])
+}
+
 export function agentLaunchSetupState(
   entry: AgentPickerEntry,
   draft: AgentPickerDraft,

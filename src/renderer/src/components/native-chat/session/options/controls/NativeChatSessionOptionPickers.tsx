@@ -127,7 +127,6 @@ function SessionOptionPopover(props: {
     props.request,
     canOpen,
     model.id,
-    open,
     setOpen
   )
   const wasOpen = useRef(false)
@@ -292,7 +291,6 @@ function SessionOptionPopover(props: {
               onNotePick={focusReturn.notePick}
               onDeferLiveEffort={deferLiveEffort}
               focusOptionId={requestedOptionId}
-              onOptionFocused={() => setRequestedOptionId(null)}
             />
           ) : null
         ) : (

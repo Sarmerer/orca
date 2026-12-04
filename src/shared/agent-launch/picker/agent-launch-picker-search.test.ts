@@ -79,6 +79,20 @@ it('bounds a named agent search however wide its catalog', () => {
       models: [{ id: 'claude/wide-special', label: 'Wide special', isDefault: false, efforts: [] }]
     }
   }
+  // A named agent's own matches don't hold slots its list fills anyway.
+  const coders: AgentPickerEntry = {
+    ...entry(0, 'opencode'),
+    label: 'OpenCode',
+    catalog: {
+      origin: 'probe',
+      fetchedAt: 1,
+      models: [
+        ...Array.from({ length: 24 }, (_, i) => `coder-${i}`),
+        ...Array.from({ length: 50 }, (_, i) => `llama-${i}`)
+      ].map((id) => ({ id, label: id, isDefault: false, efforts: [] }))
+    }
+  }
+  expect(searchAgentPickerModels([coders], 'code')).toHaveLength(AGENT_PICKER_SEARCH_LIMIT)
   expect(
     searchAgentPickerModels([entry(2000), byModel], 'wide').some(
       (row) => row.model.label === 'Wide special'

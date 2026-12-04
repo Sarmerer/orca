@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { useTranslate } from '@/i18n/use-translate'
 import { structuredAgentLabel } from '@/lib/agent-session/launch/structured-agent-session-launch-label'
@@ -36,7 +36,6 @@ import {
 } from './native-chat-harness-switcher-opening'
 import { useHarnessSwitcherEntries } from './use-harness-switcher-entries'
 import { applyLiveSearchPick, mergeStagedSearchPick } from './native-chat-harness-search-pick'
-import { useSwitcherOptionFocus } from './native-chat-option-picker-request'
 import {
   buildHarnessSwitcherChatEntries,
   matchingHarnessSearchAgents,
@@ -60,9 +59,8 @@ type NativeChatHarnessSwitcherPopoverProps = {
   onNotePick: () => void
   /** A level picked with a model the session hasn't switched to yet; set once that model offers it. */
   onDeferLiveEffort?: (model: string | null, effort?: string) => void
-  /** A slash command's option to focus once its control renders. */
+  /** A slash command's option, focused as the picker opens. */
   focusOptionId?: string | null
-  onOptionFocused?: () => void
 }
 
 /** The 38px search row, six 36px model rows and the effort footer, each with its border. */
@@ -85,7 +83,6 @@ function HarnessSwitcherBody({
   onNotePick,
   onDeferLiveEffort,
   focusOptionId,
-  onOptionFocused,
   pending
 }: NativeChatHarnessSwitcherPopoverProps & {
   /** Agents still loading with none shown yet: the picker stays hidden rather than flash a stand-in list. */
@@ -138,14 +135,8 @@ function HarnessSwitcherBody({
   const opening = useHarnessSwitcherOpening(
     !showingLiveActive && (Boolean(pending) || catalogUnread(paneEntry))
   )
-  const bodyRef = useRef<HTMLDivElement>(null)
-  const autoFocusSearch = useSwitcherOptionFocus(
-    bodyRef,
-    opening === 'ready',
-    focusOptionId,
-    showingLiveActive,
-    onOptionFocused
-  )
+  // A slash command's option takes the live pane's focus as it opens, not its search.
+  const [requestedAtOpen] = useState(Boolean(focusOptionId))
   const inlineOptions = options.filter(isInlineHarnessOptionRow)
   const extraOptions = options.filter((row) => !isInlineHarnessOptionRow(row))
   const orderedInlineOptions = [
@@ -241,7 +232,6 @@ function HarnessSwitcherBody({
     <div
       // The list stops on a whole row, so no row is cut off at rest, footer or not.
       className="scrollbar-sleek flex min-h-0 flex-col overflow-y-auto [&_[cmdk-list]]:min-h-18 [&_[cmdk-list]]:max-h-[round(down,100%,36px)]! [&_[cmdk-root]]:min-h-28"
-      ref={bodyRef}
       style={{ height: bodyHeight }}
       data-agent-launch-picker="true"
       onKeyDownCapture={returnToAgentRail}
@@ -324,7 +314,7 @@ function HarnessSwitcherBody({
           entry={paneEntry}
           draftScope={draftScope}
           staged={stagedHarnessSwitchOptions(paneEntry.agent, harnessSwitch)}
-          autoFocusSearch={autoFocusSearch}
+          autoFocusSearch={!(requestedAtOpen && showingLiveActive)}
           live={showingLiveActive ? liveModelPane : undefined}
           frame={frame}
           search={search}
