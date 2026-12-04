@@ -96,6 +96,11 @@ export function useSessionListChoice(
     setChoice(next)
     return next.session
   }
+  // Once the pane shows the session list (an update noticed after opening too), it keeps it.
+  if (!choice.session && pending) {
+    setChoice({ pane, session: true })
+    return true
+  }
   return choice.session
 }
 

@@ -112,6 +112,35 @@ it('bounds a named agent search however wide its catalog', () => {
   expect(
     searchAgentPickerModels([special], 'code').some((row) => row.model.id === 'code-special')
   ).toBe(true)
+  // Past a named agent's share of the rows, and beside a wide named catalog, a match still shows.
+  const withModels = (base: AgentPickerEntry, ids: string[]): AgentPickerEntry => ({
+    ...base,
+    catalog: {
+      origin: 'probe',
+      fetchedAt: 1,
+      models: ids.map((id) => ({ id, label: id, isDefault: false, efforts: [] }))
+    }
+  })
+  const forty = Array.from({ length: 39 }, (_, i) => `model-${i}`)
+  const shares = searchAgentPickerModels(
+    [
+      withModels({ ...coders, label: 'OpenCode' }, [...forty, 'code-special']),
+      withModels({ ...entry(0), label: 'Codex' }, [...forty, 'model-x'])
+    ],
+    'code'
+  )
+  expect(shares.some((row) => row.model.id === 'code-special')).toBe(true)
+  const beside = searchAgentPickerModels(
+    [
+      withModels(
+        { ...coders, label: 'OpenCode' },
+        Array.from({ length: 60 }, (_, i) => `coder-${i}`)
+      ),
+      withModels({ ...entry(0, 'claude'), label: 'Claude' }, ['code-special'])
+    ],
+    'code'
+  )
+  expect(beside.some((row) => row.entry.agent === 'claude')).toBe(true)
   expect(
     searchAgentPickerModels([entry(2000), byModel], 'wide').some(
       (row) => row.model.label === 'Wide special'

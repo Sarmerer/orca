@@ -214,7 +214,8 @@ function SessionOptionPopover(props: {
     setOpen(false)
     props.onAction(descriptor)
   }
-  const deferLiveEffort = useDeferredLiveEffort(model, options, pendingIds, set)
+  // Why not `set`: a level landing later is no pick, so it neither closes nor refocuses the picker.
+  const deferLiveEffort = useDeferredLiveEffort(model, options, pendingIds, props.onSet)
 
   return (
     <Popover open={open} onOpenChange={(next) => setOpen(next && canOpen)}>

@@ -588,3 +588,41 @@ it("gives the live pane's search focus after Cancel on a slash-opened picker", a
   })
   expect(document.activeElement?.matches('[cmdk-input]')).toBe(true)
 })
+
+it("gives the live chat's session list focus after Cancel on a cold slash-opened picker", async () => {
+  const request = { id: 'effort', consume: noop }
+  const loading = { ...entry('claude', 'Claude'), catalogRead: 'pending' as const }
+  render(
+    <Harness
+      onCommitRows={noop}
+      entries={[loading, entry('codex', 'Codex')]}
+      pickerRequest={request}
+      working
+    />
+  )
+  await act(async () => {
+    fireEvent.click(screen.getByRole('tab', { name: 'Codex' }))
+  })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  })
+  expect(document.activeElement?.matches('[cmdk-input]')).toBe(true)
+})
+
+it('keeps the session list once a CLI update noticed after opening shows it', () => {
+  const update: SessionOptionsSurface['cliUpdate'] = {
+    agent: 'claude',
+    models: [],
+    runnable: true,
+    phase: 'running',
+    start: noop,
+    openFailure: noop
+  }
+  const view = render(<Harness onCommitRows={noop} />)
+  view.rerender(<Harness onCommitRows={noop} cliUpdate={update} />)
+  fireEvent.change(screen.getByPlaceholderText('Search Claude models…'), {
+    target: { value: 'opus' }
+  })
+  view.rerender(<Harness onCommitRows={noop} />)
+  expect(screen.getByPlaceholderText<HTMLInputElement>('Search Claude models…').value).toBe('opus')
+})

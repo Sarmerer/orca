@@ -171,37 +171,50 @@ export function searchAgentPickerModels(
           models.push(model)
         }
       }
-      return { entry, models, taken: 0 }
+      return { entry, models }
     })
   const key = (agent: string, model: string) => `${agent}\u0000${model}`
-  const candidates = searchAgentPickerSetups(entries, query, limit)
-  // A plain match a named agent lists would repeat its row, so only the rest reserve slots.
-  const listable = new Set(
-    lists.flatMap(({ entry, models }) => models.map((model) => key(entry.agent, model.id)))
+  const namedAgents = new Set(lists.map(({ entry }) => entry.agent))
+  // Other agents' matches, and named agents' matches their lists may not reach, ranked apart so one
+  // wide named catalog can't fill the pool before another agent's match.
+  const others = searchAgentPickerSetups(
+    entries.filter((entry) => !namedAgents.has(entry.agent)),
+    query,
+    Math.min(24, limit)
   )
-  const extra = (setup: AgentPickerSetup) =>
-    setup.choices.options?.effort !== undefined ||
-    !listable.has(key(setup.entry.agent, setup.model.id))
-  const namedLimit = limit - Math.min(24, candidates.filter(extra).length)
-  let total = 0
-  while (total < namedLimit && lists.some((list) => list.taken < list.models.length)) {
-    for (const list of lists) {
-      if (total < namedLimit && list.taken < list.models.length) {
-        list.taken += 1
-        total += 1
-      }
+  const namedMatches = searchAgentPickerSetups(
+    entries.filter((entry) => namedAgents.has(entry.agent)),
+    query,
+    limit
+  )
+  const plain = (setup: AgentPickerSetup) => setup.choices.options?.effort === undefined
+  // Named agents take rows in turn up to `rows`; what each shows is the first `taken` of its list.
+  const allocate = (rows: number) => {
+    const taken = lists.map(() => 0)
+    let total = 0
+    while (total < rows && lists.some((list, i) => taken[i] < list.models.length)) {
+      lists.forEach((list, i) => {
+        if (total < rows && taken[i] < list.models.length) {
+          taken[i] += 1
+          total += 1
+        }
+      })
     }
+    return lists.flatMap(({ entry, models }, i) =>
+      models
+        .slice(0, taken[i])
+        .map((model) => ({ entry, model, choices: { model: model.id }, label: model.label }))
+    )
   }
-  const named: AgentPickerSetup[] = lists.flatMap(({ entry, models, taken }) =>
-    models
-      .slice(0, taken)
-      .map((model) => ({ entry, model, choices: { model: model.id }, label: model.label }))
-  )
-  const listed = new Set(named.map(({ entry, model }) => key(entry.agent, model.id)))
-  const setups = candidates.filter(
-    (setup) =>
-      setup.choices.options?.effort !== undefined ||
-      !listed.has(key(setup.entry.agent, setup.model.id))
-  )
-  return [...named, ...setups.slice(0, Math.min(24, limit - named.length))]
+  const unlisted = (shown: AgentPickerSetup[]) => {
+    const listed = new Set(shown.map(({ entry, model }) => key(entry.agent, model.id)))
+    return [...others, ...namedMatches].filter(
+      (setup) => !plain(setup) || !listed.has(key(setup.entry.agent, setup.model.id))
+    )
+  }
+  // Matches the rows wouldn't show keep up to 24 slots; the lists share the rest.
+  const reserve = Math.min(24, unlisted(allocate(limit - Math.min(24, others.length))).length)
+  const named = allocate(limit - reserve)
+  const setups = unlisted(named)
+  return [...named, ...setups.slice(0, limit - named.length)]
 }
