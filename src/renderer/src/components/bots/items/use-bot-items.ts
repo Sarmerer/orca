@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { botRefKey, callBotRpc, type BotRef } from '@/lib/bot-hosts'
 import { onBotsChanged } from '@/lib/bots-changed-window-event'
+import { readBotHostItemsWatermark } from '@/lib/bot-catalog-snapshot'
+import { readBotItemMarkSeq } from '@/lib/bot-item-mark-host-sync'
 import { BOTS_ITEM_CANCEL_NO_REASON_CAPABILITY } from '../../../../../shared/bot-runtime-capabilities'
 import { botItemStatusFields } from '../../../../../shared/bots/bot-item-status-fields'
 import { botHostTakes } from '../bot-host-capability'
@@ -44,15 +46,44 @@ export const KEPT_ITEM_LISTS = 20
 /** Rows need no description, done means or close note: the opened item reads its own. */
 const SUMMARY = { summary: true }
 
+/** The most open items one host `store.list` call returns (`BOT_ITEM_LIMITS.listPageMax` in its open-items
+ *  loop): an answer with more took several calls, between which an item can move and be missed. */
+export const SINGLE_CALL_OPEN_LIMIT = 100
+
+/**
+ * A whole open-set answer (no uids, no Closed-only page, no chat scope) stamped with the mark change count as it
+ * was sent, when one host call read all of its open items and the host keeps no read cursor of its own below
+ * the oldest unread item (it would drop such marks itself); else null. Only such an answer proves a mark's item
+ * gone.
+ */
+export function stampBotItemsOpenSet(
+  answer: BotItemsRead,
+  markSeqAtSend: number,
+  hostId: BotRef['hostId']
+): BotItemsRead {
+  const open = answer.items.filter(
+    (item) => item.status !== 'done' && item.status !== 'canceled'
+  ).length
+  return {
+    ...answer,
+    openSetMarkSeq:
+      open <= SINGLE_CALL_OPEN_LIMIT && !readBotHostItemsWatermark(hostId) ? markSeqAtSend : null
+  }
+}
+
 /** The list call for a bot (or some of its chats), every read a summary. */
 function listCall(bot: BotRef, chatIds: readonly string[] | null): BotItemsListCall {
-  return (params) =>
-    callBotRpc<BotItemsRead>(bot, 'bots.items.owner.list', {
+  return async (params) => {
+    const whole = chatIds === null && Object.keys(params).length === 0
+    const markSeqAtSend = readBotItemMarkSeq()
+    const answer = await callBotRpc<BotItemsRead>(bot, 'bots.items.owner.list', {
       botId: bot.id,
       ...chatScope(chatIds),
       ...SUMMARY,
       ...params
     })
+    return whole ? stampBotItemsOpenSet(answer, markSeqAtSend, bot.hostId) : answer
+  }
 }
 
 const itemsRead: BotHostRead<BotItemsRead> = createBotHostRead<BotItemsRead>(

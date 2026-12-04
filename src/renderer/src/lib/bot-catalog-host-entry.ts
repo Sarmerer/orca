@@ -41,6 +41,16 @@ export type BotHostEntry = {
   // and when (this clock) the next counted item goes stale.
   needsYouAt: number | undefined
   needsYouStaleAt: number | undefined
+  // Whether this connection's last full read said the host keeps each bot's read cursor below its oldest unread
+  // Needs you item (`itemsWatermark`): Mark all read is then one `readAll`. False until such a read lands.
+  itemsWatermark: boolean
+  // The runtime that answered that read; a Mark all read sent to another (restarted, replaced) one is refused.
+  itemsWatermarkRuntimeId: string | undefined
+  // Moves whenever the host goes live or offline: a fact read before it says nothing of the host now.
+  epoch: number
+  // The send number (`botHostLinkReadMark`) of the newest full read published, so a reply this window adopted
+  // stands until a read sent after it lands.
+  readSent: number
 }
 
 export function emptyBotHostEntry(state: BotHostState): BotHostEntry {
@@ -55,7 +65,11 @@ export function emptyBotHostEntry(state: BotHostState): BotHostEntry {
     waits: {},
     needsYou: undefined,
     needsYouAt: undefined,
-    needsYouStaleAt: undefined
+    needsYouStaleAt: undefined,
+    itemsWatermark: false,
+    itemsWatermarkRuntimeId: undefined,
+    epoch: 0,
+    readSent: 0
   }
 }
 
@@ -82,7 +96,12 @@ export function startingBotHostEntry(hostId: ExecutionHostId, state: BotHostStat
         waits: kept.waits,
         needsYou: undefined,
         needsYouAt: undefined,
-        needsYouStaleAt: undefined
+        needsYouStaleAt: undefined,
+        // A kept list never carries the fact: only this session's read of the host says it.
+        itemsWatermark: false,
+        itemsWatermarkRuntimeId: undefined,
+        epoch: 0,
+        readSent: 0
       }
     : emptyBotHostEntry(state)
 }
@@ -117,7 +136,8 @@ export function botHostEntryFacts(entry: BotHostEntry): unknown[] {
     entry.waits,
     entry.needsYou,
     entry.connectorNeedsSignIn,
-    entry.connectorStatus
+    entry.connectorStatus,
+    entry.itemsWatermark
   ]
 }
 
