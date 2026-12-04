@@ -220,7 +220,7 @@ async function attemptAutoContinue(
               ? new AlreadyContinuedThisTurnError()
               : new ContinuationBudgetSpentError()
           }
-          // Run cheap indexed vetoes before currentWork so a pending/active/stopped chat pays zero work hydration.
+          // Run indexed vetoes before writer admission (writer re-checks work, prompts, tag, and latest turn atomically).
           const [failedTurn, newest, running, pending, userStop] = await guard.race(
             Promise.all([
               journal.reads.item(request.id, readOpts),
@@ -249,24 +249,6 @@ async function attemptAutoContinue(
               )
             ).answer
           ) {
-            throw new RestartContinuationSupersededError()
-          }
-          const work = await guard.race(
-            host.currentWork(sessionId, {
-              signal: guard.signal,
-              shouldRetry: () => (guard.check(), !guard.signal.aborted),
-              maxAttempts: 2
-            })
-          )
-          if (guard.signal.aborted) {
-            throw new RestartContinuationSupersededError()
-          }
-          // Bounded cursor-churn miss on a still-live dispatch escalates normally instead of silently dropping the failure.
-          if (!work) {
-            assertLiveDispatchAndFence()
-            throw new FenceChangedError()
-          }
-          if (work.working() || work.owesAnySend() || work.hasActionablePrompt()) {
             throw new RestartContinuationSupersededError()
           }
           assertLiveDispatchAndFence()

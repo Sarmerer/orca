@@ -655,104 +655,6 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     expect(h.coordinatorMail().map((m) => m.type)).toEqual(['status', 'escalation'])
   })
 
-  it('stops retrying obsolete currentWork reads when cursor advances while dispatch is superseded', async () => {
-    const h = await createSupervisedHarness()
-    const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
-    const realInput = h.journal.reads.input.bind(h.journal.reads)
-    const realWork = h.journal.reads.work.bind(h.journal.reads)
-    const { promise: enteredWork, resolve: markEnteredWork } = Promise.withResolvers<void>()
-    let workReads = 0
-    // Invalidate the status projection cache right before currentWork runs so readWorkSql hits journal.reads.work.
-    h.journal.reads.input = async (operation) => {
-      const answer = await realInput(operation)
-      if (!Array.isArray(operation) && operation.kind === 'sent-after') {
-        await h.journal.appendItem(
-          { provider: 'orca', clientMessageId: 'cache-bust-before-work' },
-          { kind: 'status', tone: 'info', text: 'bust' },
-          { fence: h.fence(), turnScope: AGENT_JOURNAL_THREAD_SCOPE }
-        )
-      }
-      return answer
-    }
-    h.journal.reads.work = async (input, options) => {
-      if (!options?.signal) {
-        return realWork(input, options)
-      }
-      workReads += 1
-      if (workReads === 1) {
-        markEnteredWork()
-      }
-      const answer = await realWork(input, options)
-      if (workReads === 1) {
-        h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime')
-      }
-      // Advance cursor on every continuation preflight work read so an unguarded retry loop would spin.
-      if (workReads <= 50) {
-        await h.journal.appendItem(
-          { provider: 'orca', clientMessageId: `extra-status-${workReads}` },
-          { kind: 'status', tone: 'info', text: `tick ${workReads}` },
-          { fence: h.fence(), turnScope: AGENT_JOURNAL_THREAD_SCOPE }
-        )
-      }
-      return answer
-    }
-    try {
-      const escalation = escalateChatWorkerError(failed.failure, h.deps)
-      await enteredWork
-      const followUp = h.rig.send('follow-up')
-      await escalation
-      const sendResult = await followUp.result
-      expect(sendResult.ok).toBe(true)
-      await h.rig.settleAccepted(followUp.id, 'followed-up')
-    } finally {
-      h.journal.reads.input = realInput
-      h.journal.reads.work = realWork
-    }
-    expect(workReads).toBe(1)
-    expect(await h.hostContinuations()).toHaveLength(0)
-  })
-
-  it('escalates instead of dropping the failure when two stale currentWork reads occur on a live dispatch', async () => {
-    const h = await createSupervisedHarness()
-    const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
-    const realInput = h.journal.reads.input.bind(h.journal.reads)
-    const realWork = h.journal.reads.work.bind(h.journal.reads)
-    let workReads = 0
-    h.journal.reads.input = async (operation) => {
-      const answer = await realInput(operation)
-      if (!Array.isArray(operation) && operation.kind === 'sent-after') {
-        await h.journal.appendItem(
-          { provider: 'orca', clientMessageId: 'cache-bust-live-churn' },
-          { kind: 'status', tone: 'info', text: 'bust' },
-          { fence: h.fence(), turnScope: AGENT_JOURNAL_THREAD_SCOPE }
-        )
-      }
-      return answer
-    }
-    h.journal.reads.work = async (input, options) => {
-      if (!options?.signal) {
-        return realWork(input, options)
-      }
-      workReads += 1
-      const answer = await realWork(input, options)
-      await h.journal.appendItem(
-        { provider: 'orca', clientMessageId: `live-churn-${workReads}` },
-        { kind: 'status', tone: 'info', text: `churn ${workReads}` },
-        { fence: h.fence(), turnScope: AGENT_JOURNAL_THREAD_SCOPE }
-      )
-      return answer
-    }
-    try {
-      await escalateChatWorkerError(failed.failure, h.deps)
-    } finally {
-      h.journal.reads.input = realInput
-      h.journal.reads.work = realWork
-    }
-    expect(workReads).toBe(2)
-    expect(await h.hostContinuations()).toHaveLength(0)
-    expect(h.coordinatorMail().map((m) => m.type)).toEqual(['escalation'])
-  })
-
   it('releases serialization before a held reader reply returns when a dispatch-only stop settles the dispatch', async () => {
     const h = await createSupervisedHarness()
     const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
@@ -770,18 +672,15 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     expect(await h.hostContinuations()).toHaveLength(0)
   })
 
-  it('skips host.currentWork when a pending submission already vetoes continuation', async () => {
+  it('never calls host.currentWork during auto-continue preflight', async () => {
     const h = await createSupervisedHarness()
     const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
-    const pending = h.rig.send('already-sending')
-    expect(await pending.result).toMatchObject({ ok: true })
     const realCurrentWork = h.host.currentWork.bind(h.host)
     let workCalls = 0
     h.host.currentWork = (...args) => ((workCalls += 1), realCurrentWork(...args))
     await escalateChatWorkerError(failed.failure, h.deps)
-    await h.rig.settleAccepted(pending.id, 'done')
     expect(workCalls).toBe(0)
-    expect(await h.hostContinuations()).toHaveLength(0)
+    expect(await h.hostContinuations()).toHaveLength(1)
   })
 
   it('rechecks dispatch liveness before retrying admission after a needs-custody answer', async () => {
@@ -851,7 +750,7 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     expect(h.coordinatorMail().map((m) => m.type)).toEqual(['status'])
   })
 
-  it('aborts in-flight preflight immediately when Chat Stop arrives while tag lookup is pending', async () => {
+  it('aborts in-flight preflight immediately and records durable Stop when Chat Stop arrives during tag lookup', async () => {
     const h = await createSupervisedHarness()
     const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
     const lookup = pauseNextTagLookup(h)
@@ -863,20 +762,29 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     lookup.release()
     lookup.restore()
     expect(await h.hostContinuations()).toHaveLength(0)
+    // Re-reporting the same failure stays vetoed because Stop recorded its durable stop event.
+    await escalateChatWorkerError(failed.failure, h.deps)
+    expect(await h.hostContinuations()).toHaveLength(0)
   })
 
   it('refuses continuation atomically if a newer provider turn completes between preflight and writer commit', async () => {
     const h = await createSupervisedHarness()
     const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
-    const realCurrentWork = h.host.currentWork.bind(h.host)
-    h.host.currentWork = async (...args) => {
-      await h.appendTurn('turn-2', {
-        state: 'completed',
-        outcome: 'success',
-        startedAt: NOW + 20,
-        completedAt: NOW + 21
+    const realSend = h.host.send.bind(h.host)
+    h.host.send = (caller, params) => {
+      const originalBeforeRun = params.beforeRun
+      return realSend(caller, {
+        ...params,
+        beforeRun: async (journal, signal) => {
+          await originalBeforeRun?.(journal, signal)
+          await h.appendTurn('turn-2', {
+            state: 'completed',
+            outcome: 'success',
+            startedAt: NOW + 20,
+            completedAt: NOW + 21
+          })
+        }
       })
-      return realCurrentWork(...args)
     }
     await escalateChatWorkerError(failed.failure, h.deps)
     expect(await h.hostContinuations()).toHaveLength(0)

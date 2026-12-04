@@ -30,7 +30,6 @@ import {
 } from '../../delivery/structured-agent-session-send-settlement'
 import { readHostStructuredAgentSessionWork } from '../../observations/structured-agent-session-read-work'
 import { structuredAgentSessionConversationFence } from '../../host/structured-agent-session-provider-child'
-import type { ReadWorkSqlOptions } from '../../observations/structured-agent-session-status-reader'
 import type { StructuredAgentSessionStatusFeed } from '../../observations/structured-agent-session-status-feed'
 import type { StructuredAgentSessionStatusSubscriber as StatusSubscriber } from '../../observations/structured-agent-session-status-feed-deps'
 import type { CapturedChildWorkStops } from '../../observations/structured-agent-session-status-ownership'
@@ -90,8 +89,7 @@ export class StructuredAgentSessionClientDelivery {
       sessions,
       starting,
       now,
-      currentWork: (sessionId, journal) =>
-        this.statusFeed.journalProjection.work(sessionId, journal),
+      currentWork: (sessionId, journal) => this.currentWork(sessionId, journal),
       deps,
       onAgentStarted,
       onChildWorkChanged,
@@ -125,8 +123,7 @@ export class StructuredAgentSessionClientDelivery {
         ),
       readBackgroundTasks,
       onJournalPublished: (sessionId, journal) => this.publishJournal(sessionId, journal),
-      readCurrentWork: (sessionId, journal) =>
-        this.statusFeed.journalProjection.work(sessionId, journal),
+      readCurrentWork: (sessionId, journal) => this.currentWork(sessionId, journal),
       readWorkFrame: (sessionId, journal, rows) =>
         this.statusFeed.journalProjection.workFrame(sessionId, journal, rows),
       onPromptSuggestionInterest: (sessionId, wanted) =>
@@ -245,9 +242,9 @@ export class StructuredAgentSessionClientDelivery {
     this.publishJournal(sessionId, journal, false)
   }
 
-  readCurrentWork = async (sessionId: string, options?: ReadWorkSqlOptions) => {
+  readCurrentWork = async (sessionId: string, options?: { signal?: AbortSignal }) => {
     const journal = this.sessions.get(sessionId)?.journal
-    return journal ? this.statusFeed.journalProjection.work(sessionId, journal, options) : null
+    return journal ? this.currentWork(sessionId, journal, options?.signal) : null
   }
 
   publishRestored = (sessionId: string): void => {
@@ -326,6 +323,11 @@ export class StructuredAgentSessionClientDelivery {
   private journalProjection(sessionId: string, journal?: AgentSessionJournal) {
     const source = journal ?? this.sessions.get(sessionId)?.journal
     return source ? this.statusFeed.journalProjection(sessionId, source) : null
+  }
+
+  // Called inside queue admission too: misses must use direct readers, never admit/readInOrder.
+  private currentWork(sessionId: string, journal: AgentSessionJournal, signal?: AbortSignal) {
+    return this.statusFeed.journalProjection.work(sessionId, journal, signal)
   }
 
   private settlementReading(sessionId: string, journal: AgentSessionJournal) {

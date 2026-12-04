@@ -95,7 +95,7 @@ export function sendStructuredAgentSessionTurn(
             return blocked
           }
           const preflight = params.beforeRun
-            ? context.acquireAborts.begin(ctx.sessionId)
+            ? context.acquireAborts.begin(ctx.sessionId, false, true)
             : undefined
           try {
             await params.beforeRun?.(ctx.journal, preflight!.signal)

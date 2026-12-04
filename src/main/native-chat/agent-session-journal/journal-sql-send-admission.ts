@@ -209,7 +209,11 @@ export function applyJournalSqlSendAdmission(
           })
         : superseded()
     }
-    if (!isJournalTaggedContinuationAdmissible(db, scope, input)) {
+    if (
+      eligibility.work.owesAnySend() ||
+      eligibility.prompts.length > 0 ||
+      !isJournalTaggedContinuationAdmissible(db, scope, input)
+    ) {
       return superseded()
     }
   }
