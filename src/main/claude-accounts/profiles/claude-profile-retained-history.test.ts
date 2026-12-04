@@ -15,6 +15,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type * as FsPromises from 'node:fs/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { reconcileClaudeAgentViewConfig } from '../../claude/agent-view/agent-view-config'
+import * as agentView from '../../claude/agent-view/agent-view-service'
 import {
   GUEST_MEASURE_HISTORY_SCRIPT,
   GUEST_REMOVE_KEEPING_HISTORY_SCRIPT,
@@ -22,6 +24,8 @@ import {
   removeClaudeProfileFolder
 } from './claude-profile-retained-history'
 import { removeClaudeAccountFolder } from '../sign-in/claude-account-folder'
+import { listClaudeProfileHomesAsync } from './claude-profile-homes'
+import { ClaudeProfileRouter } from './routing/claude-profile-router'
 
 vi.mock('../../macos-keychain/generic-password', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -172,6 +176,59 @@ describe('Claude account retained history', () => {
       sharedHome: f.systemDefault
     })
     expectDeleted(f, shared, other)
+  })
+
+  it('fails when a running Claude rewrites credentials after the removal pass, then allows retry', async () => {
+    const f = fixture()
+    const shared = snapshot(f.systemDefault)
+    const other = snapshot(f.other)
+    const options = { deleteRetainedHistory: false, sharedHome: f.systemDefault }
+    afterListing.set(f.folder, () => write(join(f.home, '.credentials.json'), 'refreshed'))
+
+    await expect(removeClaudeProfileFolder(f.folder, options)).rejects.toThrow(
+      'Claude account profile changed during cleanup'
+    )
+    expect(readFileSync(join(f.home, '.credentials.json'), 'utf8')).toBe('refreshed')
+    await removeClaudeProfileFolder(f.folder, options)
+    expectKept(f, shared, other)
+  })
+
+  it('does not write Agent View configuration back into a removed profile', async () => {
+    const f = fixture()
+    const dataRoot = dirname(dirname(f.folder))
+    const env = { CLAUDE_CONFIG_DIR: f.systemDefault }
+    const service = new agentView.ClaudeAgentViewService(dataRoot, {
+      reconcileConfig: reconcileClaudeAgentViewConfig,
+      ensurePlugin: async () => join(dataRoot, 'fixture-plugin'),
+      listProfiles: listClaudeProfileHomesAsync,
+      loginEnv: async () => env,
+      claudeOnPath: async () => true
+    })
+    const router = new ClaudeProfileRouter({
+      dataRoot,
+      env,
+      getSettings: () => ({
+        claudeManagedAccounts: [],
+        activeClaudeManagedAccountId: null,
+        activeClaudeManagedAccountIdsByRuntime: { host: null, wsl: {} },
+        agentStatusHooksEnabled: true,
+        disabledTuiAgents: []
+      })
+    })
+    await service.reconcile({ agentDefaultEnv: { claude: env } })
+    expect(existsSync(join(f.home, 'keybindings.json'))).toBe(true)
+
+    const getService = vi.spyOn(agentView, 'getClaudeAgentViewService').mockReturnValue(service)
+    try {
+      await router.removeAccount('a', false)
+    } finally {
+      getService.mockRestore()
+    }
+    await service.reconcile({})
+    expect(existsSync(join(f.home, 'keybindings.json'))).toBe(false)
+    expect(existsSync(join(f.home, 'projects.orca-profile-merge', 'p', 'conflict.jsonl'))).toBe(
+      true
+    )
   })
 
   it('keeps a private prompt history unless Orca linked it to the shared one', async () => {
@@ -358,6 +415,26 @@ describe('Claude account retained history', () => {
         expectKept(f, shared, other)
       }
     )
+
+    it('fails when a guest rewrites credentials after the removal pass, then allows retry', () => {
+      const f = fixture()
+      const shared = snapshot(f.systemDefault)
+      const other = snapshot(f.other)
+      const script = [
+        'rm() {',
+        '  command rm "$@" || return',
+        '  if [ "${!#}" = "$folder/profile.json" ]; then',
+        '    printf refreshed > "$home/.credentials.json"',
+        '  fi',
+        '}',
+        GUEST_REMOVE_KEEPING_HISTORY_SCRIPT
+      ].join('\n')
+
+      expect(runGuestScript(script, [f.folder, 'keep']).status).not.toBe(0)
+      expect(readFileSync(join(f.home, '.credentials.json'), 'utf8')).toBe('refreshed')
+      expect(runGuestScript(GUEST_REMOVE_KEEPING_HISTORY_SCRIPT, [f.folder, 'keep']).status).toBe(0)
+      expectKept(f, shared, other)
+    })
 
     it('deletes them only when asked', () => {
       const f = fixture()

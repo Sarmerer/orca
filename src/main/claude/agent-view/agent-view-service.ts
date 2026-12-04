@@ -6,7 +6,10 @@ import { isAgentStatusHooksEnabledForAgent } from '../../../shared/agent-hook-li
 import { getAgentLaunchExecutableName } from '../../../shared/agent-launch/startup/agent-command-line-intent'
 import { withTimeout } from '../../../shared/concurrency/promise-timeout-fallback'
 import type { TuiAgent } from '../../../shared/agent-launch/catalog/tui-agent'
-import { listClaudeProfileHomesAsync } from '../../claude-accounts/profiles/claude-profile-homes'
+import {
+  isConfigurableClaudeHome,
+  listClaudeProfileHomesAsync
+} from '../../claude-accounts/profiles/claude-profile-homes'
 import { resolveLoginShellEnvironment } from '../../startup/shell-environment/login-shell-environment'
 import { reconcileClaudeAgentViewConfig } from './agent-view-config'
 import { ensureClaudeAgentViewPluginAsync } from './agent-view-plugin'
@@ -99,7 +102,9 @@ export class ClaudeAgentViewService {
         }
       }
       for (const dir of writesConfig ? this.configs : []) {
-        await this.deps.reconcileConfig(join(dir, 'settings.json'), enabled)
+        if (await isConfigurableClaudeHome(this.userDataPath, dir)) {
+          await this.deps.reconcileConfig(join(dir, 'settings.json'), enabled)
+        }
       }
       const root = enabled ? await this.deps.ensurePlugin(this.userDataPath) : undefined
       if (generation === this.generation) {
@@ -115,10 +120,22 @@ export class ClaudeAgentViewService {
     }
     this.configs.add(dir)
     return this.enqueue(async () => {
-      if (this.writesConfig) {
+      if (this.writesConfig && (await isConfigurableClaudeHome(this.userDataPath, dir))) {
         await this.deps.reconcileConfig(join(dir, 'settings.json'), this.enabled)
       }
     })
+  }
+
+  removeProfile(configDir: string, remove: () => Promise<void>): Promise<void> {
+    const dir = resolve(configDir)
+    const removed = this.tail.then(remove)
+    this.tail = removed.then(
+      () => {
+        this.configs.delete(dir)
+      },
+      () => {}
+    )
+    return removed
   }
 
   ready(): Promise<void> {

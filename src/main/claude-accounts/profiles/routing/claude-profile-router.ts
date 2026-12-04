@@ -35,11 +35,7 @@ import {
   type ClaudeAccountSelectionTarget
 } from '../../selection/runtime-selection'
 import { wslClaudeProfilePointer } from '../wsl/claude-profile-wsl-paths'
-import {
-  isDirectory,
-  listClaudeProfileHistoryHomes,
-  listClaudeProfileHomesAsync
-} from '../claude-profile-homes'
+import * as profileHomes from '../claude-profile-homes'
 import {
   claudeStateFile,
   readClaudeFolderLogin,
@@ -137,7 +133,7 @@ export class ClaudeProfileRouter {
    *  the selected route before its folder exists; launches and reads still check availability. */
   routedHome(availability: 'checked' | 'identity' = 'checked'): string | null {
     const home = this.routedProfile()?.home ?? null
-    if (availability === 'checked' && home !== null && !isDirectory(home)) {
+    if (availability === 'checked' && home !== null && !profileHomes.isDirectory(home)) {
       throw claudeProfileMissing()
     }
     return home
@@ -212,11 +208,8 @@ export class ClaudeProfileRouter {
   /** Wait for setup before deleting so it cannot recreate the folder. */
   async removeAccount(accountId: string, deleteRetainedHistory: boolean): Promise<void> {
     await this.setups.get(accountId)?.catch(() => {})
-    const sharedHome = this.systemDefaultHome()
-    await removeClaudeAccountFolder(this.args.dataRoot, accountId, {
-      deleteRetainedHistory,
-      sharedHome
-    })
+    const options = { deleteRetainedHistory, sharedHome: this.systemDefaultHome() }
+    await removeClaudeAccountFolder(this.args.dataRoot, accountId, options)
   }
 
   /** A legacy snapshot records copy-based account switching. */
@@ -351,11 +344,13 @@ export class ClaudeProfileRouter {
 
   /** Every account folder on this host, selected or not, and history kept from removed ones. */
   accountHomes(): string[] {
-    return listClaudeProfileHistoryHomes(this.args.dataRoot)
+    return profileHomes.listClaudeProfileHistoryHomes(this.args.dataRoot)
   }
 
   /** Async listing of every account folder on this host, for non-blocking fallback probes. */
   async accountHomesAsync(): Promise<string[]> {
-    return listClaudeProfileHomesAsync(this.args.dataRoot, { includeRetainedHistory: true })
+    return profileHomes.listClaudeProfileHomesAsync(this.args.dataRoot, {
+      includeRetainedHistory: true
+    })
   }
 }

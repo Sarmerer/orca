@@ -225,7 +225,10 @@ export async function removeClaudeAccountFolder(
       }
     }
   }
-  await removeClaudeProfileFolder(dirname(home), options)
+  const { getClaudeAgentViewService } = await import('../../claude/agent-view/agent-view-service')
+  await getClaudeAgentViewService(dataRoot).removeProfile(home, () =>
+    removeClaudeProfileFolder(dirname(home), options)
+  )
 }
 
 export function measureClaudeAccountRetainedHistory(

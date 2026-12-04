@@ -8,7 +8,6 @@ import {
   type AntigravityAccountTarget
 } from '../../shared/agent-accounts/antigravity/antigravity-account-types'
 import type {
-  ClaudeRateLimitAccountsState,
   CodexRateLimitAccountsState,
   ManagedDataAccountProvider,
   ManagedDataAccountsState
@@ -21,6 +20,7 @@ import {
   formatAntigravityAccounts,
   formatDataAccounts
 } from './account-list-format'
+import { claudeAccounts } from './claude-account-commands'
 import { assertDataAccountsSupported, listDataAccounts } from './data-account-commands'
 
 const ACCOUNT_AGENTS = ['claude', 'codex', 'opencode', 'devin', 'antigravity'] as const
@@ -47,36 +47,12 @@ type ProviderAccounts = {
   remove: (accountId: string) => Promise<void>
 }
 
-type ClaudeCodexSnapshot = {
-  claude: ClaudeRateLimitAccountsState
+type CodexAccountsSnapshot = {
   codex: CodexRateLimitAccountsState
 }
 
-function claudeAccounts({ client, json }: HandlerContext): ProviderAccounts {
-  const read = () => client.call<ClaudeCodexSnapshot>('accounts.list', { refreshUsage: false })
-  const print = async (method: string, accountId: string | null) =>
-    printResult(
-      await client.call<ClaudeRateLimitAccountsState>(method, { accountId }),
-      json,
-      (state) => formatAccountsBlock('Claude', state)
-    )
-  return {
-    label: 'Claude',
-    hasSystemDefault: true,
-    choices: async () => getManagedAccountLookupNames((await read()).result.claude.accounts),
-    list: async () => {
-      const response = await read()
-      printResult({ ...response, result: response.result.claude }, json, (state) =>
-        formatAccountsBlock('Claude', state)
-      )
-    },
-    select: (accountId) => print('accounts.selectClaude', accountId),
-    remove: (accountId) => print('accounts.removeClaude', accountId)
-  }
-}
-
 function codexAccounts({ client, cwd, json }: HandlerContext): ProviderAccounts {
-  const read = () => client.call<ClaudeCodexSnapshot>('accounts.list', { refreshUsage: false })
+  const read = () => client.call<CodexAccountsSnapshot>('accounts.list', { refreshUsage: false })
   const format = (state: CodexRateLimitAccountsState) => formatAccountsBlock('Codex', state)
   const wslTarget = getWslAccountTarget(cwd)
   return {

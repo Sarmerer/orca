@@ -1,3 +1,4 @@
+import { win32 } from 'node:path'
 import type { ProcessSpec } from '@orca/process-host/process-spec'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanUpUnlessWslDistroGone } from './wsl-distro-presence'
@@ -25,7 +26,7 @@ const failedCleanup = () => cleanUpUnlessWslDistroGone('Ubuntu', () => Promise.r
 beforeEach(() => {
   runProcess.mockReset()
   runProcess.mockImplementation(async (spec: ProcessSpec) => {
-    const answer = spec.program === 'wsl.exe' ? wslList : registry
+    const answer = win32.basename(spec.program) === 'wsl.exe' ? wslList : registry
     if (answer instanceof Error) {
       throw answer
     }

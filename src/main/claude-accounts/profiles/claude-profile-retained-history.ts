@@ -182,6 +182,29 @@ async function pruneEmptyDirectories(dir: string): Promise<void> {
   await removeIfEmpty(dir)
 }
 
+async function verifyCleanup(
+  folder: string,
+  home: string,
+  { deleteRetainedHistory, sharedHome }: { deleteRetainedHistory: boolean; sharedHome: string }
+): Promise<void> {
+  const remaining = await readdir(folder, { withFileTypes: true }).catch(absentAsNull)
+  if (!remaining?.length) {
+    return
+  }
+  const error = new Error('Claude account profile changed during cleanup')
+  if (
+    deleteRetainedHistory ||
+    remaining.some((entry) => entry.name !== 'home' || !entry.isDirectory())
+  ) {
+    throw error
+  }
+  const retained = await retainedHistoryFilter(home, sharedHome)
+  const homeEntries = await readdir(home, { withFileTypes: true }).catch(absentAsNull)
+  if (homeEntries?.some((entry) => !retained(entry))) {
+    throw error
+  }
+}
+
 /**
  * Delete an account folder (`claude-profiles/<id>`). Its retained conversations stay unless the
  * user asked to delete them; retained folders that hold no files go.
@@ -218,6 +241,7 @@ export async function removeClaudeProfileFolder(
   }
   await removeIfEmpty(home)
   await removeIfEmpty(folder)
+  await verifyCleanup(folder, home, options)
 }
 
 const GUEST_PREAMBLE = [
@@ -278,7 +302,16 @@ export const GUEST_REMOVE_KEEPING_HISTORY_SCRIPT = [
   '  { [ "$entry" = "$home" ] && real_dir "$home"; } || remove "$entry"',
   'done < <(entries "$folder")',
   'rmdir -- "$home" "$folder" 2>/dev/null',
-  'exit "$failed"'
+  '[ "$failed" = 0 ] || exit 1',
+  'real_dir "$folder" || { [ ! -e "$folder" ] && [ ! -L "$folder" ]; exit; }',
+  '[ "${2:-}" != delete ] && listable_home || exit 1',
+  'while IFS= read -r -d "" entry; do',
+  '  [ "$entry" = "$home" ] || exit 1',
+  'done < <(entries "$folder")',
+  'while IFS= read -r -d "" entry; do',
+  '  kept "$entry" || exit 1',
+  'done < <(entries "$home")',
+  'exit 0'
 ].join('\n')
 
 /** Guest twin of `measureRetainedClaudeHistory`: prints the byte total, or fails. */

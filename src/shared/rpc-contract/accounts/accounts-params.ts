@@ -77,9 +77,11 @@ export const RemoveAccountParams = lazyZodSchema(() =>
   })
 )
 
-export const RemoveClaudeAccountParams = RemoveAccountParams.extend({
-  deleteRetainedHistory: z.boolean()
-})
+export const RemoveClaudeAccountParams = lazyZodSchema(() =>
+  RemoveAccountParams.extend({
+    deleteRetainedHistory: z.boolean()
+  })
+)
 
 // Blank clears the name; the service enforces the length limit with a readable error.
 export const RenameAccountParams = lazyZodSchema(() =>
