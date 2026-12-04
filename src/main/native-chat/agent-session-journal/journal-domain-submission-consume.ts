@@ -15,6 +15,8 @@ import {
   readJournalDomainQueueRow,
   type JournalDomainQueueRow
 } from './journal-domain-queue-rows'
+import { agentSessionSendBodyFingerprint } from '../../../shared/agent-session/requests/structured-agent-session-send-mutation'
+import { readJournalDomainQueueFailure } from './journal-domain-queue-failures'
 import { readJournalDomainQueuePauseContext } from './journal-domain-queue-pauses'
 import { JournalSqlScope } from './journal-sql-scope'
 import { JournalSqlStatusContext } from './journal-sql-status-context'
@@ -65,6 +67,8 @@ export function nextJournalDomainQueueCard(
   const { steer, automatic } = selection
   let after: { position: number; messageId: string } | undefined
   let pastUnavailableMail = false
+  let sawEditHeld = false
+  let cachedFailure: { failedAt: number; turnItemId: string | null } | undefined
   let cachedUsageLimit: { turnItemId: string; value: boolean } | undefined
   for (;;) {
     const rows = db
@@ -113,14 +117,17 @@ export function nextJournalDomainQueueCard(
     let contextHasUsageLimit = false
     let pageFailedTurnId: string | null = null
     for (const row of rows) {
-      if (automatic && row.edit_held) {
-        return { kind: 'selected', card: null }
+      if (row.edit_held) {
+        if (automatic) {
+          return { kind: 'selected', card: null }
+        }
+        sawEditHeld = true
       }
       if (row.state !== 'waiting') {
         after = { position: Number(row.position), messageId: String(row.message_id) }
         continue
       }
-      const { card } = readJournalDomainQueueRow(target.sessionId, row)
+      const { card } = readJournalDomainQueueRow(target.sessionId, row, { skipFingerprint: true })
       after = { position: card.position, messageId: card.messageId }
       if (card.holdReason !== null) {
         continue
@@ -128,6 +135,7 @@ export function nextJournalDomainQueueCard(
       const mail = orchestrationMailNotice(card.body.from)
       if (!context) {
         contextHasUsageLimit = Boolean(mail)
+        cachedFailure ??= readJournalDomainQueueFailure(db, target)
         context = readJournalDomainQueuePauseContext(
           db,
           target,
@@ -142,6 +150,7 @@ export function nextJournalDomainQueueCard(
                   )
                 }
               : {}),
+            failure: cachedFailure,
             onFailedTurnItemId: (turnId) => {
               pageFailedTurnId = turnId
             },
@@ -185,7 +194,15 @@ export function nextJournalDomainQueueCard(
           continue
         }
       }
-      return { kind: 'selected', card, owed, ...(row.edit_held ? { editHeld: true } : {}) }
+      return {
+        kind: 'selected',
+        card: {
+          ...card,
+          fingerprint: agentSessionSendBodyFingerprint(target.sessionId, card.body)
+        },
+        owed,
+        ...(sawEditHeld ? { editHeld: true } : {})
+      }
     }
     if (rows.length < 64) {
       return { kind: 'selected', card: null }

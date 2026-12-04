@@ -73,6 +73,7 @@ export function readJournalDomainQueuePauseContext(
   snapshot?: {
     head?: SqliteRow
     clearMembers?: ReadonlySet<string>
+    failure?: { failedAt: number; turnItemId: string | null }
     resolveUsageLimit?: (turnItemId: string) => boolean | undefined
     onFailedTurnItemId?: (turnItemId: string | null) => void
   }
@@ -94,7 +95,7 @@ export function readJournalDomainQueuePauseContext(
     latestAcceptedTurnSequence,
     latestPersonAcceptedSequence
   }
-  const { failedAt, turnItemId } = readJournalDomainQueueFailure(db, target)
+  const { failedAt, turnItemId } = snapshot?.failure ?? readJournalDomainQueueFailure(db, target)
   const unresolvedFailedTurnId =
     failedQueueTurnSequence(failedAt, marks.resumedSequence) && turnItemId !== null
       ? turnItemId

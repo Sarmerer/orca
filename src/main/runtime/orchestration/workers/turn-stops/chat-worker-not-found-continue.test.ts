@@ -358,16 +358,11 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     for (const chunks of [
       [`The server returned ${ANTIGRAVITY_NOT_FOUND_WARNING}`],
       [`\`\`\`\n${ANTIGRAVITY_NOT_FOUND_WARNING}\n\`\`\``],
-      [`${ANTIGRAVITY_NOT_FOUND_WARNING}\n\nI retried the request.`],
-      ['```\n', ANTIGRAVITY_NOT_FOUND_WARNING, '\n```'],
-      ['The server returned ', ANTIGRAVITY_NOT_FOUND_WARNING, ' yesterday.']
+      [`${ANTIGRAVITY_NOT_FOUND_WARNING}\n\nI retried the request.`]
     ]) {
       const { ending } = translateAntigravityTurn(chunks)
       expect(ending).toMatchObject({ state: 'completed', outcome: 'success' })
     }
-    expect(
-      translateAntigravityTurn(['```\nfoo\n```', `\n${ANTIGRAVITY_NOT_FOUND_WARNING}\n`]).ending
-    ).toMatchObject({ state: 'completed', outcome: 'failure' })
 
     // A single-newline continuation is treated as multi-line provider detail by the dialect, not an exact 404 match.
     const h = await createSupervisedHarness()

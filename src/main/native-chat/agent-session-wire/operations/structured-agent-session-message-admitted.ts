@@ -13,7 +13,13 @@ export async function sendTellingAdmitted(
   ctx: AgentSessionTurnContext,
   send: () => Promise<TurnOutcome<AgentSessionSendResult>>
 ): Promise<TurnOutcome<AgentSessionSendResult>> {
-  const joining = (await readContextStructuredAgentSessionTurn(ctx)).activeTurnId !== null
+  const needsJoiningCheck =
+    Boolean(record && deps.onMessageAdmitted) &&
+    !params.continuation &&
+    params.usageLimitContinuationOfTurnItemId === undefined
+  const joining = needsJoiningCheck
+    ? (await readContextStructuredAgentSessionTurn(ctx)).activeTurnId !== null
+    : false
   const sent = await send()
   if (sent.ok) {
     tellSentMessageAdmitted(deps, record, params, sent.value, joining)

@@ -95,7 +95,6 @@ export const HERMES_ACP_DIALECT: AcpDialect = {
   // Titles are `<tool>: <preview>`; the preview is the call's input, not its name.
   toolName: (update) => (update.title ? TOOL_TITLE.exec(update.title)?.[1] : undefined),
   // A signed-out prompt replies with this sentence, then fails with a generic admitted_turn_failed.
-  replyNoticeFailures: true,
   notification: (method, params) =>
     acpReplyNoticeFailure(method, params, NO_PROVIDER, { notSignedIn: true }),
   compactCommand: '/compress',

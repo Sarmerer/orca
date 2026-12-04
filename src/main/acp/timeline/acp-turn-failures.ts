@@ -16,7 +16,6 @@ import type {
 
 import type { AcpDialect, AcpDialectNotification, AcpTurnEnding } from '../acp-dialects/acp-dialect'
 import type { SessionUpdate } from '../generated/acp-protocol.generated'
-import { AcpReplyStreamContext } from './acp-reply-stream-context'
 import { ACP_SUBSTANTIVE_UPDATES } from './acp-session-update'
 
 import {
@@ -34,15 +33,12 @@ export class AcpTurnFailures {
   private retryRun?: { item: string; turn: string | undefined; attempt: number }
   private retryRuns = 0
   private lost?: Error
-  readonly replyStream: AcpReplyStreamContext
 
   constructor(
     private readonly sessionId: string,
     private readonly dialect: AcpDialect,
     private readonly agentName: string | undefined
-  ) {
-    this.replyStream = new AcpReplyStreamContext(dialect.replyNoticeFailures === true)
-  }
+  ) {}
 
   has(turn: string): boolean {
     return this.rows.has(turn)

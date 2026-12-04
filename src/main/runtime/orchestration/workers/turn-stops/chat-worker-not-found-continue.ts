@@ -245,7 +245,7 @@ async function attemptAutoContinue(
               journal.reads.item(request.id, readOpts),
               journal.reads.newestTurn(readOpts),
               journal.reads.runningTurn(readOpts),
-              journal.reads.pendingSubmissions(readOpts),
+              journal.reads.input({ kind: 'has-pending-submission' }, readOpts),
               journal.queuedMessages.userStopInForce(readOpts)
             ])
           )
@@ -267,7 +267,7 @@ async function attemptAutoContinue(
             turn.outcome !== 'failure' ||
             newest?.turnId !== turn.turnId ||
             running !== null ||
-            pending.length > 0
+            pending.answer
           if (
             superseded ||
             (userStop !== null && !(await guard.race(sentSinceStop(journal, userStop, readOpts))))

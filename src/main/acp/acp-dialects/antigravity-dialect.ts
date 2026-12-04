@@ -272,7 +272,6 @@ export const ANTIGRAVITY_ACP_DIALECT: AcpDialect = {
     isAntigravityUnknownModelIdError(error.message, value),
   // Not marked signed out: agy may already hold a refreshed token for the next prompt. A Google API
   // error leads with Google's sentence, its full line under Details.
-  replyNoticeFailures: true,
   notification: (method, params, at) =>
     antigravityChildUpdate(method, params) ??
     acpReplyNoticeFailure(method, params, FAILURE_NOTICE, {}, (notice) =>

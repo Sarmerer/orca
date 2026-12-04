@@ -65,6 +65,15 @@ function readInput(
       return { kind: operation.kind, submissions: [...journalDomainSendingInputs(scope)] }
     case 'pending-submissions':
       return { kind: operation.kind, submissions: [...journalDomainUnsettledInputs(scope, true)] }
+    case 'has-pending-submission': {
+      const hit = scope.db
+        .prepare(
+          `SELECT 1 FROM journal_submission_attempts
+           WHERE session_id=? AND epoch=? AND current=1 AND dispatch_state='pending' LIMIT 1`
+        )
+        .get(...scope.prefix)
+      return { kind: operation.kind, answer: hit !== undefined }
+    }
     case 'unsettled-submissions':
       return { kind: operation.kind, submissions: [...journalDomainUnsettledInputs(scope)] }
     case 'recoverable-submissions':
