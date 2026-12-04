@@ -30,6 +30,8 @@ import {
 import { useTranslate } from '@/i18n/use-translate'
 import { useUiLanguageRevision } from '@/i18n/use-ui-language-revision'
 import { RightSidebarPanelContent } from './right-sidebar-panel-content'
+import { RetainedPluginPanels } from './plugin-panels/RetainedPluginPanels'
+import { shownPluginPanelTab } from './plugin-panels/plugin-panel-retention'
 import { useMeasuredWidth } from './layout/right-sidebar-measured-width'
 import { PanelDragHandleBand } from '../pane-resize/PaneSplitResizeHandle'
 import { RightSidebarGutterResizeProvider } from './layout/right-sidebar-gutter-resize'
@@ -209,6 +211,9 @@ function RightSidebarInner(): React.JSX.Element {
     [containerRef]
   )
 
+  // A shown plugin panel takes the panel space from RetainedPluginPanels, which sits outside the
+  // open/closed switch so a kept panel survives closing the sidebar.
+  const shownPluginPanel = shownPluginPanelTab(rightSidebarOpen && !creatingWorktree, effectiveTab)
   const panelContent = rightSidebarOpen ? (
     <div className="flex flex-col flex-1 min-h-0 overflow-hidden scrollbar-sleek-parent">
       {creatingWorktree ? (
@@ -351,7 +356,8 @@ function RightSidebarInner(): React.JSX.Element {
             </div>
           )}
 
-          {panelContent}
+          {shownPluginPanel ? null : panelContent}
+          <RetainedPluginPanels shownTabKey={shownPluginPanel} />
         </div>
 
         {rightSidebarOpen ? (

@@ -6,6 +6,7 @@ import {
   pluginPathFieldDoc,
   pluginFieldDoc,
   PLUGIN_PANEL_PATH_ICON_SINCE,
+  PLUGIN_PANEL_RETAIN_WHEN_HIDDEN_SINCE,
   PLUGIN_PANEL_UI_SINCE,
   PLUGIN_SCHEMA_SINCE_V1,
   PLUGIN_SOURCE_MODULES_SINCE
@@ -149,12 +150,26 @@ export const pluginPanelContributionSchema = z
           PLUGIN_PANEL_UI_SINCE,
           ['components']
         )
+      ),
+    retainWhenHidden: z
+      .boolean()
+      .optional()
+      .meta(
+        pluginFieldDoc(
+          'Keep the panel page running while it is hidden (another sidebar tab is picked, or the sidebar is closed), so it comes back without reloading and keeps its scroll position, inputs and playback. `html` panels only: a `components` panel that sets it is refused. Default `false`: the page is closed when hidden and loads again when shown. Orca keeps only a few hidden pages and may still close one: to make room for another, after it stays hidden for a long time, when the plugin changes or is disabled, or when the page stops responding. In an isolated frame (the desktop default) a hidden page sees `document.visibilityState` `hidden` and slower timers, so pause polling and animation on `visibilitychange`; with isolated frames turned off, or in a browser client, the page gets no such signal while hidden. A kept page holds its memory the whole time, so set this only when a reload loses something people care about.',
+          PLUGIN_PANEL_RETAIN_WHEN_HIDDEN_SINCE,
+          [true]
+        )
       )
   })
   .strict()
   .refine((panel) => panel.ui !== 'components' || COMPONENTS_PANEL_ENTRY.test(panel.entry), {
     path: ['entry'],
     message: 'a components panel entry must be a .js, .mjs, .ts, .tsx, .mts or .jsx module'
+  })
+  .refine((panel) => panel.ui !== 'components' || panel.retainWhenHidden === undefined, {
+    path: ['retainWhenHidden'],
+    message: 'retainWhenHidden applies only to html panels; remove it from a components panel'
   })
   .meta({
     id: 'PanelContribution',

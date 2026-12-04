@@ -109,6 +109,18 @@ Aborting the `signal` rejects the call with `cancelled`. Treat an error `code` y
 `action_failed`. Params are strict: a field the running Orca does not know is refused with
 `invalid_params`, so check `orca.host.has` or `orca.api.minor` before using a newer one.
 
+#### When a panel is hidden
+
+An html panel's page closes when another sidebar tab is picked or the sidebar is closed, and loads
+again when the panel is shown, so keep anything that must outlast it in storage or the worker. To
+keep the page running instead (playback, a long form), set `"retainWhenHidden": true` on the panel
+(needs `engines.orca` `>=1.4.291`). It is a hint, not a promise: Orca keeps only a few hidden pages
+and still closes one when another kept panel is hidden, after it stays hidden for a long time, when
+the plugin changes or is disabled, or when it stops responding. In an isolated frame (the desktop
+default) a hidden page sees `document.visibilityState` `hidden` and slower timers, so pause polling
+and animation on `visibilitychange`. With isolated frames turned off, or in a browser client, the
+page gets no such signal while hidden.
+
 #### Files and assets
 
 In the desktop app each plugin's frames run in their own isolated process, storage and origin,
