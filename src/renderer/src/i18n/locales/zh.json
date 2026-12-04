@@ -23814,6 +23814,10 @@
     }
   },
   "browser": {
+    "linkOpenedInBackground": {
+      "title": "已在后台打开",
+      "show": "显示"
+    },
     "passwords": {
       "savePrompt": {
         "open": "保存密码提示",
