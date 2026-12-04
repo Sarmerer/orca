@@ -157,15 +157,23 @@ export class SqlJournalQueuedMessages {
 
   waitingCount = (): number | undefined => this.waitingState?.count
   firstWaitingPosition = (): number | null | undefined => this.waitingState?.firstPosition
-  waitingFacts = () =>
-    this.waitingState?.count === 0
-      ? { noWaitingCards: true as const }
-      : {
-          ...(this.waitingState?.firstPosition != null
-            ? { firstWaitingPosition: this.waitingState.firstPosition }
-            : {}),
-          ...(this.waitingState?.ids !== undefined ? { waitingCardIds: this.waitingState.ids } : {})
-        }
+  waitingFacts = (
+    operation: { kind: 'send-admission'; input: { submissionTag?: string } } | { kind: string }
+  ) =>
+    operation.kind !== 'send-admission'
+      ? {}
+      : this.waitingState?.count === 0
+        ? { noWaitingCards: true as const }
+        : !('input' in operation) || operation.input.submissionTag === undefined
+          ? {}
+          : {
+              ...(this.waitingState?.firstPosition != null
+                ? { firstWaitingPosition: this.waitingState.firstPosition }
+                : {}),
+              ...(this.waitingState?.ids !== undefined
+                ? { waitingCardIds: this.waitingState.ids }
+                : {})
+            }
   adoptWaitingCount = (
     count: number,
     firstPosition?: number | null,

@@ -175,7 +175,7 @@ export class SqlAgentSessionJournal extends SqlJournalAppends {
         openedThrough: this.openedThrough,
         goals: this.goalAttachments.snapshot(),
         ...this.queuedMessages.facts(),
-        ...this.queuedMessages.waitingFacts(),
+        ...this.queuedMessages.waitingFacts(operation),
         ...settled(this.stopMarks.fact()),
         ...preparation.facts
       }
