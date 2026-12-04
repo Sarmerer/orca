@@ -69,6 +69,7 @@ export function nextJournalDomainQueueCard(
   pauseHead?: SqliteRow
 ): JournalDomainQueuePick {
   const { steer, automatic } = selection
+  const pageLimit = selection.waitingOnly ? 1 : 64
   let after: { position: number; messageId: string } | undefined
   let pastUnavailableMail = false
   let sawEditHeld = false
@@ -100,7 +101,7 @@ export function nextJournalDomainQueueCard(
               ? 'AND card.position>=?'
               : ''
         }
-      ORDER BY card.position,card.message_id LIMIT 64`)
+      ORDER BY card.position,card.message_id LIMIT ${pageLimit}`)
       .all(
         selection.now,
         target.sessionId,
@@ -221,7 +222,7 @@ export function nextJournalDomainQueueCard(
         ...(sawEditHeld ? { editHeld: true } : {})
       }
     }
-    if (rows.length < 64) {
+    if (rows.length < pageLimit) {
       return { kind: 'selected', card: null }
     }
   }

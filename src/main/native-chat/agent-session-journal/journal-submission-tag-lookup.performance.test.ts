@@ -785,35 +785,33 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       EPOCH
     )
 
-    // With 1,000 returned cards ahead of 1 waiting card, tagged admission runs 1 waiting-card query, 0 COUNT(*) recounts, and respects queue-order edit holds.
-    for (let i = 131; i <= 1_000; i++) {
-      insertCard.run(SESSION, EPOCH, `ret-${i}`, i, 'NOT_VALID_JSON')
+    // With 1,000 returned cards before AND 1,000 between two waiting cards, tagged admission uses position>=? + LIMIT 1 (0 prefix/gap scans, 0 COUNT(*) recounts).
+    for (let i = 131; i <= 2001; i++) {
+      if (i !== 1001) {
+        insertCard.run(SESSION, EPOCH, i === 1002 ? 'ret-after' : `ret-${i}`, i, 'NOT_VALID_JSON')
+      }
     }
-    insertCard.run(SESSION, EPOCH, 'ret-after', 1002, 'NOT_VALID_JSON')
-    realPrepare(
-      `INSERT INTO journal_queue_cards(
-        session_id, epoch, message_id, revision, state, position, payload_json, item_owner_json
-      ) VALUES (?, ?, 'wait-tail', 1, 'waiting', 1001, ?, '{"fence":1}')`
-    ).run(SESSION, EPOCH, cardPayload)
+    const insertTailWait = realPrepare(
+      `INSERT INTO journal_queue_cards(session_id, epoch, message_id, revision, state, position, payload_json, item_owner_json) VALUES (?, ?, ?, 1, 'waiting', ?, ?, '{"fence":1}')`
+    )
+    insertTailWait.run(SESSION, EPOCH, 'wait-tail', 1001, cardPayload)
+    insertTailWait.run(SESSION, EPOCH, 'wait-tail-2', 2002, 'NOT_VALID_JSON')
     // A later edit hold (pos 1002) does NOT preempt an earlier waiting card (pos 1001): returns continuationSuperseded.
     realPrepare(
-      `INSERT INTO journal_edit_leases(session_id, epoch, owner_id, caller_key, edit_id, message_id, card_revision, expires_at)
-       VALUES (?, ?, 'owner-1', 'caller-1', 'edit-late', 'ret-after', 1, ?)`
+      `INSERT INTO journal_edit_leases(session_id, epoch, owner_id, caller_key, edit_id, message_id, card_revision, expires_at) VALUES (?, ?, 'owner-1', 'caller-1', 'edit-late', 'ret-after', 1, ?)`
     ).run(SESSION, EPOCH, 1_800_000_000_000)
     const bounds = readJournalDomainWaitingQueueBounds(database, SESSION, EPOCH)
-    expect(bounds).toEqual({ count: 1, firstPosition: 1001 })
+    expect(bounds).toEqual({ count: 2, firstPosition: 1001 })
     preparedSql.length = 0
     expect(
       admitTagged('1700000003004-0123456789abcdef0123456789abcdef', false, bounds.firstPosition!)
         .value
-    ).toMatchObject({
-      kind: 'refused',
-      refusal: { details: { reason: 'continuationSuperseded' } }
-    })
+    ).toMatchObject({ kind: 'refused', refusal: { details: { reason: 'continuationSuperseded' } } })
     expect(preparedSql.filter((sql) => sql.includes('COUNT(*)'))).toEqual([])
     const waitingQueries = preparedSql.filter((sql) => sql.includes("card.state='waiting'"))
     expect(waitingQueries).toHaveLength(1)
     expect(waitingQueries[0]).toContain('AND card.position>=?')
+    expect(waitingQueries[0]).toContain('LIMIT 1')
     const waitingPlan = realPrepare(`EXPLAIN QUERY PLAN ${waitingQueries[0]!}`)
       .all(1_700_000_000_000, SESSION, EPOCH, bounds.firstPosition!)
       .map((r) => String(r.detail))
