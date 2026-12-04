@@ -246,3 +246,33 @@ it('keeps an own-agent pick when a question arrives as the send is admitted', as
     targetSelection: { agent: 'claude' }
   })
 })
+
+it("keeps an own-agent pick, as before picks, while only a newer build's approval waits", async () => {
+  const current = await switchingRig()
+  const first = await current.workingSend()
+  await current.settleAccepted(first, 'first')
+  current.providerEvents().appendItem(
+    APPROVAL,
+    {
+      kind: 'approval',
+      title: 'Run command?',
+      detail: null,
+      // A subject kind this build can't draw, so the approval can't be answered here.
+      subject: { kind: JSON.parse('"future-subject"') },
+      options: [{ id: 'yes', label: 'Allow' }],
+      resolution: { state: 'pending', selectedOptionId: null, resolvedBy: null, resolvedAt: null }
+    },
+    { turnScope: AGENT_JOURNAL_THREAD_SCOPE }
+  )
+  await current.host.flushStreamedEvents(SESSION)
+  const queued = await current.send('Still Claude', 'queue-if-active', {
+    targetSelection: { agent: 'claude' }
+  }).result
+  if (!queued.ok || !('queued' in queued.value)) {
+    throw new Error('expected the message to queue')
+  }
+  const journal = current.host.collaboratorsForTests().sessions.get(SESSION)!.journal
+  expect(await journal.queuedMessages.get(queued.value.queued.messageId)).toMatchObject({
+    targetSelection: { agent: 'claude' }
+  })
+})

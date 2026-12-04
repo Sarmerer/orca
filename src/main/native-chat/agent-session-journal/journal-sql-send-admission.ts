@@ -153,7 +153,9 @@ export function applyJournalSqlSendAdmission(
   const settleCarried = () =>
     settleJournalDomainCarriedCards(db, scope, id, carried, { fence: input.fence, savedAt })
   let queue = false
-  if (operation.fromAgent || !pendingPromptsAllUnanswerableHere(eligibility.prompts)) {
+  // False only for a person's send while every pending prompt is one this build can't answer.
+  const decided = operation.fromAgent || !pendingPromptsAllUnanswerableHere(eligibility.prompts)
+  if (decided) {
     queue = eligibility.prompts.length > 0 || eligibility.work.working() || !!eligibility.pending
     if (!queue && operation.fromAgent) {
       queue = readJournalDomainQueuePauseContext(
@@ -178,14 +180,9 @@ export function applyJournalSqlSendAdmission(
     }
   }
   // A message for another agent waits as a card, whose dispatch switches agents right before it.
-  // One naming the running agent with nothing of its own is a plain send only if it goes now.
-  if (
-    input.targetSelection &&
-    (!input.pickOnlyIfQueued ||
-      queue ||
-      eligibility.work.working() ||
-      (eligibility.prompts.length > 0 && !pendingPromptsAllUnanswerableHere(eligibility.prompts)))
-  ) {
+  // One naming the running agent with nothing of its own is a plain send only when the checks above
+  // found it goes now: no turn, nothing owed, no question it could answer.
+  if (input.targetSelection && (!input.pickOnlyIfQueued || queue || !decided)) {
     queue = true
   }
   if (
