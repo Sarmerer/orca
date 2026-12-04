@@ -12,6 +12,7 @@ import { RestartContinuationSupersededError } from '../../../../native-chat/agen
 import { isUsageLimitChatOpen } from '../../../../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition'
 import type { OrchestrationDb } from '../../db/orchestration-db'
 import type { ChatRequestError } from './chat-worker-error-words'
+import { createPreflightGuard } from './chat-worker-not-found-preflight-guard'
 import { stopReportId } from './worker-turn-stop-report'
 
 // The bundle must stay ASCII, so the warning sign is escaped.
@@ -93,28 +94,6 @@ type ContinueInput = {
   recordContinued: () => boolean
 }
 
-function createPreflightGuard(isLive: () => boolean) {
-  const controller = new AbortController()
-  const { promise: aborted, reject } = Promise.withResolvers<never>()
-  aborted.catch(() => {})
-  const abort = () => {
-    if (!controller.signal.aborted) {
-      const reason = new RestartContinuationSupersededError()
-      controller.abort(reason)
-      reject(reason)
-    }
-  }
-  const check = () => (controller.signal.aborted || isLive() ? undefined : abort())
-  const race = <T>(pending: Promise<T>): Promise<T> => {
-    pending.catch(() => {})
-    check()
-    return controller.signal.aborted
-      ? Promise.reject(new RestartContinuationSupersededError())
-      : Promise.race([pending, aborted])
-  }
-  return { signal: controller.signal, abort, check, race }
-}
-
 /** Runs at most one automatic continuation for a Dispatch; coalesces concurrent retries for the same turn. */
 export async function runAntigravityNotFoundContinue(
   input: ContinueInput
@@ -181,16 +160,17 @@ async function attemptAutoContinue(
     expectedRuntimeFence,
     body: CONTINUE_BODY
   })
+  let stopSignal: AbortSignal | undefined
   const isLiveChat = () =>
+    !stopSignal?.aborted &&
     Boolean(host.deps.store.getRecord(sessionId)) &&
     isUsageLimitChatOpen(host.deps.store, sessionId) &&
     isDispatchCurrent()
   const assertLiveDispatchAndFence = () => {
-    const latest = host.deps.store.getRecord(sessionId)
-    if (!latest || !isUsageLimitChatOpen(host.deps.store, sessionId) || !isDispatchCurrent()) {
+    if (!isLiveChat()) {
       throw new RestartContinuationSupersededError()
     }
-    if (latest.lease.runtimeFence !== expectedRuntimeFence) {
+    if (host.deps.store.getRecord(sessionId)?.lease.runtimeFence !== expectedRuntimeFence) {
       throw new FenceChangedError()
     }
   }
@@ -208,7 +188,8 @@ async function attemptAutoContinue(
       knownNonUsageLimitTurnItemId: request.id,
       // Re-checked inside the journal admission write, right before commit, after any host context reads.
       admitting: assertLiveDispatchAndFence,
-      beforeRun: async (journal) => {
+      beforeRun: async (journal, signal) => {
+        stopSignal = signal
         if (!isLiveChat()) {
           throw new RestartContinuationSupersededError()
         }
@@ -218,7 +199,7 @@ async function attemptAutoContinue(
             ? new AlreadyContinuedThisTurnError()
             : new ContinuationBudgetSpentError()
         }
-        const guard = createPreflightGuard(isLiveChat)
+        const guard = createPreflightGuard(isLiveChat, signal)
         const readOpts = { signal: guard.signal }
         const stopObserving = host.observeJournalPublications(sessionId, guard.check)
         const stopDispatch = db.onDispatchChange(dispatchId, guard.check)
@@ -290,7 +271,7 @@ async function attemptAutoContinue(
           }
           assertLiveDispatchAndFence()
         } finally {
-          guard.abort()
+          guard.dispose()
           stopDbClose()
           stopObserving()
           stopDispatch()

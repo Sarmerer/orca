@@ -1,10 +1,6 @@
 // Share mutation admission/planning/publication. Conversation writes need no child lease;
 // provider-only effects start their child before admission, sends start through delivery.
 
-import {
-  forgetNativeChatPrompt,
-  rememberNativeChatPrompt
-} from '../../../telemetry/native-chat-prompt-submissions'
 import type {
   AgentSessionCancelResult,
   AgentSessionMutationEnvelope,
@@ -15,7 +11,7 @@ import type {
 } from '../../../../shared/agent-session/agent-session-wire'
 import type { AgentJournalMessageItem } from '../../../../shared/agent-session/journal/agent-session-journal-types'
 import type { AgentSessionJournal } from '../../agent-session-journal/journal-store'
-import { sendTellingAdmitted } from './structured-agent-session-message-admitted'
+import { runTrackedAgentSessionSend } from './structured-agent-session-message-admitted'
 import type {
   AgentSessionThreadGoalChange,
   AgentSessionThreadGoalResult
@@ -77,10 +73,10 @@ export function sendStructuredAgentSessionTurn(
     userSend?: true
     /** Host-origin personal text, including launch prompts; other agents carry from instead. */
     personsMessage?: true
-    beforeRun?: (journal: AgentSessionJournal) => void | Promise<void>
+    beforeRun?: (journal: AgentSessionJournal, signal: AbortSignal) => void | Promise<void>
     /** The journal has the message: called as soon as its admission commits. */
     admitted?: () => void
-  } & Parameters<typeof sendTellingAdmitted>[2] &
+  } & Parameters<typeof runTrackedAgentSessionSend>[2] &
     HostSendAdmissionOverrides,
   arrival?: Parameters<typeof sendPreparation>[2]
 ): Promise<AgentSessionMutationResult<AgentSessionSendResult>> {
@@ -98,34 +94,16 @@ export function sendStructuredAgentSessionTurn(
           if (blocked) {
             return blocked
           }
-          await params.beforeRun?.(ctx.journal)
-          if (params.userSend && !params.body.command) {
-            rememberNativeChatPrompt(
-              ctx.journal,
-              params.envelope.clientOperationId,
-              ctx.agent,
-              caller.userClient,
-              caller.telemetryOwnerKey
-            )
-          }
+          const preflight = params.beforeRun
+            ? context.acquireAborts.begin(ctx.sessionId)
+            : undefined
           try {
-            const sent = await sendTellingAdmitted(context.deps, record, params, ctx, () =>
+            await params.beforeRun?.(ctx.journal, preflight!.signal)
+            return await runTrackedAgentSessionSend(context.deps, record, params, caller, ctx, () =>
               admitStructuredAgentSessionSend(context, ctx, params)
             )
-            if (sent.ok) {
-              params.admitted?.()
-            } else {
-              forgetNativeChatPrompt(ctx.journal, params.envelope.clientOperationId)
-            }
-            return sent
-          } catch (error) {
-            const id = params.envelope.clientOperationId
-            const submission = await ctx.journal.reads.submission(id)
-            const queued = await ctx.journal.queuedMessages.get(id)
-            if (!submission && !queued) {
-              forgetNativeChatPrompt(ctx.journal, id)
-            }
-            throw error
+          } finally {
+            preflight?.end()
           }
         }
       },

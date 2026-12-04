@@ -70,7 +70,7 @@ function ensureJournalSubmissionTags(db: Database.Database): void {
         fingerprint TEXT NOT NULL,
         tag TEXT NOT NULL,
         message_id TEXT NOT NULL,
-        PRIMARY KEY(session_id, epoch, fingerprint, tag, message_id)
+        PRIMARY KEY(session_id, epoch, fingerprint, tag)
       ) WITHOUT ROWID;
     `)
   )

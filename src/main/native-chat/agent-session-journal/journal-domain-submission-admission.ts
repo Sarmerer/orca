@@ -232,7 +232,7 @@ export function applyJournalDomainSubmission(
   )
   if (input.submissionTag !== undefined) {
     db.prepare(
-      `INSERT OR IGNORE INTO journal_submission_tags(session_id, epoch, fingerprint, tag, message_id)
+      `INSERT OR REPLACE INTO journal_submission_tags(session_id, epoch, fingerprint, tag, message_id)
        VALUES (?, ?, ?, ?, ?)`
     ).run(...prefix, input.payloadFingerprint, input.submissionTag, input.clientMessageId)
   }

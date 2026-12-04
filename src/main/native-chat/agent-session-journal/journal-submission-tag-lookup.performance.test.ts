@@ -72,7 +72,6 @@ it('uses journal_submission_tags PRIMARY KEY and keeps submission-with-tag O(log
            ON a.session_id=t.session_id AND a.epoch=t.epoch AND a.message_id=t.message_id
          WHERE t.session_id=? AND t.epoch=? AND t.fingerprint=? AND t.tag=?
            AND a.current=1 AND a.dispatch_state<>'rejected'
-         ORDER BY t.message_id ASC
          LIMIT 1`
       )
       .all(SESSION, EPOCH, FINGERPRINT, 'ffffffffffffffff')
@@ -117,6 +116,22 @@ it('uses journal_submission_tags PRIMARY KEY and keeps submission-with-tag O(log
       tag: targetTag
     })
     expect(afterReject).toEqual({ kind: 'submission-with-tag', messageId: null })
+    // Replacing the rejected tag keeps at most 1 row per (session_id, epoch, fingerprint, tag).
+    database
+      .prepare(
+        `INSERT OR REPLACE INTO journal_submission_tags(session_id, epoch, fingerprint, tag, message_id)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(SESSION, EPOCH, FINGERPRINT, targetTag, '1700000099999-replacement000000000000000000000')
+    expect(
+      Number(
+        database
+          .prepare(
+            'SELECT count(*) AS n FROM journal_submission_tags WHERE session_id=? AND epoch=? AND fingerprint=? AND tag=?'
+          )
+          .get(SESSION, EPOCH, FINGERPRINT, targetTag)?.n ?? -1
+      )
+    ).toBe(1)
   }
 })
 

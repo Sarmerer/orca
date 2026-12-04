@@ -250,7 +250,6 @@ export function findJournalSubmissionWithTag(
       ON a.session_id=t.session_id AND a.epoch=t.epoch AND a.message_id=t.message_id
     WHERE t.session_id=? AND t.epoch=? AND t.fingerprint=? AND t.tag=?
       AND a.current=1 AND a.dispatch_state<>'rejected'
-    ORDER BY t.message_id ASC
     LIMIT 1`)
     .get(...scope.prefix, fingerprint, tag)
 }

@@ -575,8 +575,8 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
       const originalBeforeRun = params.beforeRun
       return realSend(caller, {
         ...params,
-        beforeRun: async (journal) => {
-          await originalBeforeRun?.(journal)
+        beforeRun: async (journal, signal) => {
+          await originalBeforeRun?.(journal, signal)
           expect(h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime').disposition).toBe(
             'context_only'
           )
@@ -795,16 +795,9 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     expect(await pending.result).toMatchObject({ ok: true })
     const realCurrentWork = h.host.currentWork.bind(h.host)
     let workCalls = 0
-    h.host.currentWork = (...args) => {
-      workCalls += 1
-      return realCurrentWork(...args)
-    }
-    try {
-      await escalateChatWorkerError(failed.failure, h.deps)
-    } finally {
-      h.host.currentWork = realCurrentWork
-      await h.rig.settleAccepted(pending.id, 'done')
-    }
+    h.host.currentWork = (...args) => ((workCalls += 1), realCurrentWork(...args))
+    await escalateChatWorkerError(failed.failure, h.deps)
+    await h.rig.settleAccepted(pending.id, 'done')
     expect(workCalls).toBe(0)
     expect(await h.hostContinuations()).toHaveLength(0)
   })
@@ -813,19 +806,14 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     let stopDispatch: (() => void) | undefined
     let custodyChecks = 0
     const h = await createSupervisedHarness({
-      queuedAgentMessageOwed: () => {
-        if (stopDispatch) {
-          custodyChecks += 1
-          stopDispatch()
-        }
-        return 'unavailable'
-      }
+      queuedAgentMessageOwed: () => (
+        stopDispatch && ((custodyChecks += 1), stopDispatch()),
+        'unavailable'
+      )
     })
     await h.enqueueQueuedCoordinatorMail('coordinator mail')
     const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
-    stopDispatch = () => {
-      h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime')
-    }
+    stopDispatch = () => h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime')
     await escalateChatWorkerError(failed.failure, h.deps)
     expect(custodyChecks).toBe(1)
     expect(await h.hostContinuations()).toHaveLength(0)
@@ -879,5 +867,20 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     await escalateChatWorkerError(second.failure, h.deps)
     expect(await h.hostContinuations()).toHaveLength(1)
     expect(h.coordinatorMail().map((m) => m.type)).toEqual(['status'])
+  })
+
+  it('aborts in-flight preflight immediately when Chat Stop arrives while tag lookup is pending', async () => {
+    const h = await createSupervisedHarness()
+    const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+    const lookup = pauseNextTagLookup(h)
+    const escalation = escalateChatWorkerError(failed.failure, h.deps)
+    await lookup.entered
+    const stopped = h.rig.stop()
+    // Stop must abort preflight and finish BEFORE the held tag read is released.
+    await escalation
+    expect(await stopped).toMatchObject({ ok: true })
+    lookup.release()
+    lookup.restore()
+    expect(await h.hostContinuations()).toHaveLength(0)
   })
 })
