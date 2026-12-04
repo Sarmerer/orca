@@ -287,3 +287,27 @@ export function pauseNextTagLookup(h: Awaited<ReturnType<typeof createSupervised
     restore: () => Object.assign(h.journal.reads, { input: realInput })
   }
 }
+
+export function appendCompletedTurnAfterPreflight(
+  h: Awaited<ReturnType<typeof createSupervisedHarness>>,
+  turnId: string,
+  onSend?: () => void
+) {
+  const realSend = h.host.send.bind(h.host)
+  h.host.send = (caller, params) => {
+    onSend?.()
+    const originalBeforeRun = params.beforeRun
+    return realSend(caller, {
+      ...params,
+      beforeRun: async (journal, signal) => {
+        await originalBeforeRun?.(journal, signal)
+        await h.appendTurn(turnId, {
+          state: 'completed',
+          outcome: 'success',
+          startedAt: NOW + 20,
+          completedAt: NOW + 21
+        })
+      }
+    })
+  }
+}

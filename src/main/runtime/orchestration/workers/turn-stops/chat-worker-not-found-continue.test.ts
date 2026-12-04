@@ -11,6 +11,7 @@ import { escalateChatWorkerError } from './chat-worker-error-escalation'
 import { ANTIGRAVITY_NOT_FOUND_WARNING } from './chat-worker-not-found-continue'
 import {
   WORKER,
+  appendCompletedTurnAfterPreflight,
   createSupervisedHarness,
   disposeSupervisedHarnesses,
   pauseNextTagLookup,
@@ -770,22 +771,7 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
   it('refuses continuation atomically if a newer provider turn completes between preflight and writer commit', async () => {
     const h = await createSupervisedHarness()
     const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
-    const realSend = h.host.send.bind(h.host)
-    h.host.send = (caller, params) => {
-      const originalBeforeRun = params.beforeRun
-      return realSend(caller, {
-        ...params,
-        beforeRun: async (journal, signal) => {
-          await originalBeforeRun?.(journal, signal)
-          await h.appendTurn('turn-2', {
-            state: 'completed',
-            outcome: 'success',
-            startedAt: NOW + 20,
-            completedAt: NOW + 21
-          })
-        }
-      })
-    }
+    appendCompletedTurnAfterPreflight(h, 'turn-2')
     await escalateChatWorkerError(failed.failure, h.deps)
     expect(await h.hostContinuations()).toHaveLength(0)
     expect(h.coordinatorMail()).toHaveLength(0)
@@ -862,5 +848,31 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     // Re-reporting the same 404 stays vetoed because Stop wrote a durable stop mark.
     await escalateChatWorkerError(failed.failure, h.deps)
     expect(await h.hostContinuations()).toHaveLength(0)
+  })
+
+  it('supersedes instead of escalating when stale queued mail coexists with a newer completed turn', async () => {
+    let returnStale = false
+    const h = await createSupervisedHarness({
+      queuedAgentMessageOwed: () => (returnStale ? 'stale' : 'unavailable')
+    })
+    await h.enqueueQueuedCoordinatorMail('stale coordinator mail')
+    const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+    appendCompletedTurnAfterPreflight(h, 'turn-2', () => {
+      returnStale = true
+    })
+    await escalateChatWorkerError(failed.failure, h.deps)
+    expect(await h.hostContinuations()).toHaveLength(0)
+    expect(h.coordinatorMail()).toHaveLength(0)
+  })
+
+  it('does not escalate an exhausted-budget 404 when the chat is closed or Chat-Stopped', async () => {
+    const h = await createSupervisedHarness()
+    const first = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+    await escalateChatWorkerError(first.failure, h.deps)
+    expect(h.coordinatorMail().map((m) => m.type)).toEqual(['status'])
+    const second = await h.appendFailedTurnFromNotice('turn-2', ANTIGRAVITY_NOT_FOUND_WARNING)
+    await h.store.setSessionTabVisibility(WORKER, false)
+    await escalateChatWorkerError(second.failure, h.deps)
+    expect(h.coordinatorMail().map((m) => m.type)).toEqual(['status'])
   })
 })

@@ -110,11 +110,26 @@ type ContinueInput = {
   recordContinued: () => boolean
 }
 
+const isLiveContinueTarget = (input: ContinueInput): boolean => {
+  if (input.preflightSignal?.aborted || !input.isDispatchCurrent()) {
+    return false
+  }
+  const host = getStructuredAgentSessionHost()
+  return (
+    !host ||
+    (Boolean(host.deps.store.getRecord(input.request.sessionId)) &&
+      isUsageLimitChatOpen(host.deps.store, input.request.sessionId))
+  )
+}
+
 /** Runs at most one automatic continuation for a Dispatch; coalesces concurrent retries for the same turn. */
 export async function runAntigravityNotFoundContinue(
   input: ContinueInput
 ): Promise<AntigravityNotFoundContinueOutcome> {
   const { db, dispatchId, request } = input
+  if (!isLiveContinueTarget(input)) {
+    return 'superseded'
+  }
   const prior = readAutoContinuedRequestId(db, dispatchId)
   if (prior !== null) {
     return prior === request.id ? 'already-continued-this-turn' : 'budget-spent'
@@ -125,6 +140,9 @@ export async function runAntigravityNotFoundContinue(
       break
     }
     const result = await existing.promise
+    if (!isLiveContinueTarget(input)) {
+      return 'superseded'
+    }
     if (existing.requestId === request.id) {
       return result === 'continued' ? 'already-continued-this-turn' : result
     }
@@ -149,12 +167,12 @@ async function attemptAutoContinue(
 ): Promise<AntigravityNotFoundContinueOutcome> {
   const { db, dispatchId, request, isDispatchCurrent, recordContinued } = input
   const isDispatchOpen = input.isDispatchOpen ?? isDispatchCurrent
+  if (!isLiveContinueTarget(input)) {
+    return 'superseded'
+  }
   const prior = readAutoContinuedRequestId(db, dispatchId)
   if (prior !== null) {
     return prior === request.id ? 'already-continued-this-turn' : 'budget-spent'
-  }
-  if (input.preflightSignal?.aborted || !isDispatchCurrent()) {
-    return 'superseded'
   }
   const host = getStructuredAgentSessionHost()
   if (!host) {
@@ -229,7 +247,7 @@ async function attemptAutoContinue(
               readOpts
             )
           )
-          if (!isDispatchCurrent()) {
+          if (!isLiveChat()) {
             throw new RestartContinuationSupersededError()
           }
           if (acceptedBefore !== null) {

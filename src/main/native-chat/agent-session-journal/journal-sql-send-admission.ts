@@ -197,6 +197,13 @@ export function applyJournalSqlSendAdmission(
     return superseded()
   }
   if (input.submissionTag !== undefined) {
+    if (
+      eligibility.work.owesAnySend() ||
+      eligibility.prompts.length > 0 ||
+      !isJournalTaggedContinuationAdmissible(db, scope, input)
+    ) {
+      return superseded()
+    }
     if (queue) {
       return queueBlocksWithoutWaking
         ? empty({
@@ -208,13 +215,6 @@ export function applyJournalSqlSendAdmission(
             )
           })
         : superseded()
-    }
-    if (
-      eligibility.work.owesAnySend() ||
-      eligibility.prompts.length > 0 ||
-      !isJournalTaggedContinuationAdmissible(db, scope, input)
-    ) {
-      return superseded()
     }
   }
   if (queue) {
