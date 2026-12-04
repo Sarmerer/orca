@@ -33,12 +33,14 @@ type ToolProblems = Readonly<Record<string, BotToolProblem>>
 type SharedTools = { own: readonly PhoneOwnTool[]; problems: ToolProblems }
 
 /** The list and the last check, apart: a check can land before Needs you reads the list. */
-/** `basis`: the settings the last check ran under; a list naming others drops its problems. */
+/** `basis`: the settings the last check ran under; `listBasis`: the latest list's. A list naming
+ *  other settings drops the problems, and problems checked under other settings never land. */
 const toolsCells = connectorReadCells(
   (): ConnectorReadCell<{
     tools: SharedTools | null
     problems: ToolProblems
     basis?: string | null
+    listBasis?: string | null
   }> => ({
     value: { tools: null, problems: {} }
   })
@@ -54,20 +56,35 @@ function shareTools(
     basis?: string | null
   }
 ) {
-  if (hostKey) {
-    const cell = toolsCells(connectorReadKey(hostKey, 'tools', botId))
-    const checkedUnder = update.problems ? update.basis : cell.value.basis
-    // The list names other settings than the last check ran under: its problems are old.
-    const stale =
-      !update.problems && update.own && checkedUnder !== undefined && update.basis !== checkedUnder
-    const problems = stale ? {} : (update.problems ?? cell.value.problems)
-    const own = update.own ?? cell.value.tools?.own
-    setConnectorRead(cell, {
-      tools: own ? { own, problems } : null,
-      problems,
-      ...(stale || checkedUnder === undefined ? {} : { basis: checkedUnder })
-    })
+  if (!hostKey) {
+    return
   }
+  const cell = toolsCells(connectorReadKey(hostKey, 'tools', botId))
+  const current = cell.value
+  if (update.problems) {
+    // A late check from a reader under older settings can't replace a newer list's status.
+    if (update.basis != null && current.listBasis != null && update.basis !== current.listBasis) {
+      return
+    }
+    setConnectorRead(cell, {
+      ...current,
+      tools: current.tools ? { own: current.tools.own, problems: update.problems } : null,
+      problems: update.problems,
+      basis: update.basis
+    })
+    return
+  }
+  const own = update.own ?? current.tools?.own
+  const listBasis = update.basis === undefined ? current.listBasis : update.basis
+  // The list names other settings than the last check ran under: its problems are old.
+  const stale = current.basis !== undefined && listBasis !== current.basis
+  const problems = stale ? {} : current.problems
+  setConnectorRead(cell, {
+    tools: own ? { own, problems } : null,
+    problems,
+    listBasis,
+    ...(stale ? {} : { basis: current.basis })
+  })
 }
 
 /** The bot's tools and the last check a page ran, for Needs you; null until read. `enabled` false
