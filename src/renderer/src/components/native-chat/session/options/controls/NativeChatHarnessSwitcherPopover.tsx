@@ -32,6 +32,7 @@ import type { NativeChatHarnessSwitchControl } from '../structured/use-native-ch
 import {
   catalogUnread,
   useSessionListChoice,
+  useOpeningPane,
   usePaneLatch,
   usePaneSearchQuery,
   useHarnessSwitcherOpening
@@ -112,9 +113,16 @@ function HarnessSwitcherBody({
   )
 
   const activeTuiAgent = isTuiAgent(harnessSwitch.activeAgent) ? harnessSwitch.activeAgent : null
-  const currentPaneAgent =
+  const pickedPane =
     paneAgent ??
     (isTuiAgent(harnessSwitch.selectedAgent) ? harnessSwitch.selectedAgent : activeTuiAgent)
+  const [currentPaneAgent, showPane] = useOpeningPane(
+    pickedPane,
+    activeTuiAgent,
+    Boolean(pending),
+    chatEntries,
+    onSelectPane
+  )
   const paneEntry = currentPaneAgent
     ? (chatEntries.find((entry) => entry.agent === currentPaneAgent) ?? null)
     : null
@@ -138,17 +146,13 @@ function HarnessSwitcherBody({
   // Any pane change (rail, search pick, Cancel) remounts the input empty; the query clears with it.
   const [searchQuery, setSearchQuery] = usePaneSearchQuery(currentPaneAgent)
   const selectRailAgent = (next: TuiAgent) => {
-    onSelectPane(next)
+    showPane(next)
     commitHarnessRailPick(next, harnessSwitch, chatEntries, onNotePick, refused)
   }
-  // The live chat's own controls are usable at once, so only another agent's pane waits on its models.
-  // A picked agent not listed yet counts as loading too, so its pane never shows the saved model unread.
+  // Only another agent's pane (agents loading, unlisted or models unread) waits; the live chat's never does.
   const opening = useHarnessSwitcherOpening(
     !showingLiveActive && (Boolean(pending) || !paneEntry || catalogUnread(paneEntry))
   )
-  // A pane that finishes loading after the open doesn't take focus from wherever the user is.
-  const [readyAtOpen] = useState(opening === 'ready')
-  const firstPaneStill = usePaneLatch(currentPaneAgent, true)
   // A slash command's option takes the first pane's focus as it opens; a later pane's search takes it.
   const requestedAtOpen = usePaneLatch(currentPaneAgent, Boolean(focusOptionId))
   const inlineOptions = options.filter(isInlineHarnessOptionRow)
@@ -195,7 +199,7 @@ function HarnessSwitcherBody({
     onPick: (result, close) => {
       onNotePick()
       const picked = switchOptionsFromChoices(result.choices) ?? {}
-      onSelectPane(result.entry.agent)
+      showPane(result.entry.agent)
       if (result.entry.agent === harnessSwitch.activeAgent) {
         // The live chat's own model and level are written in place, which drops another agent's pick.
         applyLiveSearchPick(
@@ -267,12 +271,7 @@ function HarnessSwitcherBody({
         />
       ) : null}
       {pickUnlisted || paneLoading ? (
-        frame(
-          <HarnessPaneStatus
-            unlisted={pickUnlisted && !paneLoading}
-            agent={currentPaneAgent ?? ''}
-          />
-        )
+        frame(<HarnessPaneStatus />)
       ) : !paneEntry || liveFromSession ? (
         <>
           {frame(
@@ -285,7 +284,7 @@ function HarnessSwitcherBody({
                 busy={pendingIds.has(model.id) || harnessSwitch.switching}
                 onSelect={(value) => setLiveOption(model, value)}
                 cliUpdate={cliUpdate}
-                autoFocus={!requestedAtOpen && (readyAtOpen || !firstPaneStill)}
+                autoFocus={!requestedAtOpen}
                 placeholder={t('agentPicker.searchAgentModels', 'Search {{agent}} models…', {
                   agent: activeAgentLabel
                 })}
@@ -342,7 +341,7 @@ function HarnessSwitcherBody({
           entry={paneEntry}
           draftScope={draftScope}
           staged={stagedHarnessSwitchOptions(paneEntry.agent, harnessSwitch)}
-          autoFocusSearch={!requestedAtOpen && (readyAtOpen || !firstPaneStill)}
+          autoFocusSearch={!requestedAtOpen}
           live={showingLiveActive ? liveModelPane : undefined}
           frame={frame}
           search={search}

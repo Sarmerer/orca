@@ -154,3 +154,27 @@ export function usePaneSearchQuery(pane: string | null): [string, (query: string
   }
   return [query, setQuery]
 }
+
+/**
+ * The pane this open shows, and how the user changes it. A saved pick whose pane isn't ready at
+ * open would leave nothing usable for seconds, so the open starts on the running agent's pane,
+ * which always is; the pick stays (its footer shows) and is a rail click away.
+ */
+export function useOpeningPane<Agent extends string>(
+  pickedPane: Agent | null,
+  activeAgent: Agent | null,
+  pending: boolean,
+  entries: readonly AgentPickerEntry[],
+  onSelectPane: (agent: Agent) => void
+): [Agent | null, (agent: Agent) => void] {
+  const [openOnLive] = useState(() => {
+    const picked = entries.find((entry) => entry.agent === pickedPane) ?? null
+    return pickedPane !== activeAgent && (pending || !picked || catalogUnread(picked))
+  })
+  const [browsed, setBrowsed] = useState(false)
+  const showPane = (agent: Agent) => {
+    setBrowsed(true)
+    onSelectPane(agent)
+  }
+  return [openOnLive && !browsed && activeAgent ? activeAgent : pickedPane, showPane]
+}

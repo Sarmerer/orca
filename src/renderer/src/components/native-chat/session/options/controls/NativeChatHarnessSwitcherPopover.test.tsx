@@ -250,23 +250,22 @@ it("opens on the live chat's own models at once while its catalog loads", () => 
   expect(screen.getByRole<HTMLInputElement>('combobox').value).toBe('opus')
 })
 
-it("opens a picked agent's pane on a fixed-size loading frame, never a stand-in list, until its models load", () => {
+it("reopens on the running agent's pane while a saved pick's models load, its pick kept", async () => {
   const commits: string[] = []
   const picked = { agent: 'codex' }
   const loading = [ENTRIES[0], { ...entry('codex', 'Codex'), catalogRead: 'pending' as const }]
   const view = render(
     <Harness onCommitRows={(rows) => commits.push(rows)} entries={loading} picked={picked} />
   )
-  const frame = document.querySelector<HTMLElement>('[data-agent-launch-picker]')
-  expect(frame?.hasAttribute('data-picker-loading')).toBe(true)
-  expect(commits.every((rows) => rows === '')).toBe(true)
-  // The rail stays, so the running agent is reachable while the picked one loads.
-  expect(screen.getByRole('tab', { name: 'Claude' })).toBeTruthy()
-
+  const picker = document.querySelector<HTMLElement>('[data-agent-launch-picker]')
+  expect(picker?.hasAttribute('data-picker-loading')).toBe(false)
+  expect(commitOf(commits.at(-1) ?? '').rows).toBe(MODELS.claude.join('|'))
+  expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
+  // The pick is a rail click away once its models land.
   view.rerender(<Harness onCommitRows={(rows) => commits.push(rows)} picked={picked} />)
-  const pane = document.querySelector<HTMLElement>('[data-agent-launch-picker]')
-  expect(pane?.hasAttribute('data-picker-loading')).toBe(false)
-  expect(pane?.style.height).toBe(frame?.style.height)
+  await act(async () => {
+    fireEvent.click(screen.getByRole('tab', { name: 'Codex' }))
+  })
   expect(commitOf(commits.at(-1) ?? '').rows).toBe(MODELS.codex.join('|'))
 })
 
@@ -601,39 +600,9 @@ it('keeps the session list once a CLI update noticed after opening shows it', ()
   expect(screen.getByPlaceholderText<HTMLInputElement>('Search Claude models…').value).toBe('opus')
 })
 
-it("waits on a picked agent not listed yet rather than show the running agent's controls", () => {
-  vi.useFakeTimers()
-  const commits: string[] = []
-  render(
-    <Harness
-      onCommitRows={(rows) => commits.push(rows)}
-      entries={[ENTRIES[0]]}
-      picked={{ agent: 'codex' }}
-    />
-  )
-  act(() => {
-    vi.advanceTimersByTime(200)
-  })
-  expect(commits.every((rows) => rows === '')).toBe(true)
-  expect(screen.queryByPlaceholderText('Search Claude models…')).toBeNull()
-  expect(screen.getByText('Loading models…')).toBeTruthy()
+it('opens on the running agent when a saved pick is not listed, keeping its pick', async () => {
+  render(<Harness onCommitRows={noop} entries={[ENTRIES[0]]} picked={{ agent: 'codex' }} />)
+  // It opens on the running agent; the rail keeps the Tab order.
   expect(screen.getByRole('tab', { name: 'Claude' }).tabIndex).toBe(0)
-  // Past the loading cap the pane says the agent isn't listed, and the pick stays.
-  act(() => {
-    vi.advanceTimersByTime(3000)
-  })
-  expect(screen.getByText(/Codex isn't listed here/)).toBeTruthy()
-  vi.useRealTimers()
-})
-
-it('leaves focus on the rail when a picked pane finishes loading after the open', async () => {
-  const picked = { agent: 'codex' }
-  const loading = [ENTRIES[0], { ...entry('codex', 'Codex'), catalogRead: 'pending' as const }]
-  const view = render(<Harness onCommitRows={noop} entries={loading} picked={picked} />)
-  const tab = screen.getByRole('tab', { name: 'Claude' })
-  act(() => tab.focus())
-  await act(async () => {
-    view.rerender(<Harness onCommitRows={noop} picked={picked} />)
-  })
-  expect(document.activeElement).toBe(tab)
+  expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
 })
