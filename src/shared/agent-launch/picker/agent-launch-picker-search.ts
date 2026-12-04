@@ -128,26 +128,41 @@ export function searchAgentPickerSetups(
     .map((match) => match.setup)
 }
 
-/** Every launchable agent's models a query names: all of a named agent's, then model and effort matches. */
+/** The most rows one search shows: past a few screens, a longer query finds a model faster than scrolling. */
+export const AGENT_PICKER_SEARCH_LIMIT = 60
+
+/** Launchable agents' models a query names: a named agent's, then model and effort matches, at most `limit`. */
 export function searchAgentPickerModels(
   entries: readonly AgentPickerEntry[],
-  query: string
+  query: string,
+  limit = AGENT_PICKER_SEARCH_LIMIT
 ): AgentPickerSetup[] {
   if (!tokens(query).length) {
     return []
   }
-  const named = filterAgentPickerEntries(entries, query).flatMap((entry) =>
-    entry.surfaces.length
-      ? agentPickerModels(entry)
-          .filter((model) => !model.hidden)
-          .map((model) => ({ entry, model, choices: { model: model.id }, label: model.label }))
-      : []
-  )
+  // Why lazy: a named agent with a wide catalog would otherwise build rows the cap drops.
+  const named: AgentPickerSetup[] = []
+  for (const entry of filterAgentPickerEntries(entries, query)) {
+    if (!entry.surfaces.length) {
+      continue
+    }
+    for (const model of agentPickerModels(entry)) {
+      if (named.length >= limit) {
+        return named
+      }
+      if (!model.hidden) {
+        named.push({ entry, model, choices: { model: model.id }, label: model.label })
+      }
+    }
+  }
+  if (named.length >= limit) {
+    return named
+  }
   // A named agent's rows already list its models; a setup row naming one again would repeat it.
   const listed = new Set(named.map(({ entry, model }) => `${entry.agent}\u0000${model.id}`))
   return [
     ...named,
-    ...searchAgentPickerSetups(entries, query, 24).filter(
+    ...searchAgentPickerSetups(entries, query, Math.min(24, limit - named.length)).filter(
       ({ entry, model, choices }) =>
         choices.options?.effort !== undefined || !listed.has(`${entry.agent}\u0000${model.id}`)
     )

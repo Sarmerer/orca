@@ -22,9 +22,13 @@ import {
   nativeChatSessionOptionDisabledReason
 } from '../../../../../../../shared/native-chat/input/session-options/native-chat-session-option-labels'
 import { sayNativeChatSessionOptionTranslated as say } from './native-chat-session-option-labels-text'
-import type { NativeChatOptionPickerRequest } from './native-chat-option-picker-request'
+import {
+  requestedOptionControl,
+  type NativeChatOptionPickerRequest
+} from './native-chat-option-picker-request'
 import { runSessionOptionSurfaceCall } from './native-chat-session-option-surface-call'
 import { NativeChatModelCombobox } from './NativeChatModelCombobox'
+import { useDeferredLiveEffort } from './use-deferred-live-effort'
 import { useNativeChatPickerFocusReturn } from '../../../composer/focus/native-chat-picker-focus-return'
 import { NativeChatSessionOptionRows } from './NativeChatSessionOptionRows'
 import { NativeChatSessionOptionWriteGroup } from './NativeChatSessionOptionWriteGroup'
@@ -213,6 +217,7 @@ function SessionOptionPopover(props: {
     setOpen(false)
     props.onAction(descriptor)
   }
+  const deferLiveEffort = useDeferredLiveEffort(model, options, pendingIds, set)
 
   return (
     <Popover open={open} onOpenChange={(next) => setOpen(next && canOpen)}>
@@ -257,20 +262,19 @@ function SessionOptionPopover(props: {
         onOpenAutoFocus={(event) => {
           const content = event.currentTarget
           const optionId = requestedOptionId
+          // The switcher focuses a requested option itself once its controls render.
+          if (harnessSwitch && optionId) {
+            return event.preventDefault()
+          }
           setRequestedOptionId(null)
           if (!(content instanceof HTMLElement)) {
             return
           }
-          if (optionId) {
-            const row = content.querySelector(`[data-option-id="${CSS.escape(optionId)}"]`)
-            const control =
-              row?.querySelector<HTMLElement>('[aria-checked="true"]:not(:disabled)') ??
-              row?.querySelector<HTMLElement>('button:not(:disabled)')
-            if (control) {
-              event.preventDefault()
-              control.focus()
-              return
-            }
+          const control = optionId ? requestedOptionControl(content, optionId) : null
+          if (control) {
+            event.preventDefault()
+            control.focus()
+            return
           }
           if (harnessSwitch) {
             const search = content.querySelector<HTMLElement>('[cmdk-input]')
@@ -308,6 +312,9 @@ function SessionOptionPopover(props: {
               onAction={act}
               onClose={() => setOpen(false)}
               onNotePick={focusReturn.notePick}
+              onDeferLiveEffort={deferLiveEffort}
+              focusOptionId={requestedOptionId}
+              onOptionFocused={() => setRequestedOptionId(null)}
             />
           ) : null
         ) : (

@@ -2,11 +2,17 @@ import { useEffect, useState } from 'react'
 import type { AgentPickerEntry } from '../../../../../../../shared/agent-launch/picker/agent-launch-picker'
 
 /** The agents each picker last showed, so reopening shows them at once while fresh ones load. */
-const lastShownEntries = new Map<string, AgentPickerEntry[]>()
+type LastShownEntries = { entries: AgentPickerEntry[]; scope: string }
+const lastShownEntries = new Map<string, LastShownEntries>()
 const MAX_LAST_SHOWN_ENTRY_SETS = 16
-export function rememberLastShownEntries(key: string, entries: AgentPickerEntry[]): void {
+export function rememberLastShownEntries(
+  key: string,
+  entries: AgentPickerEntry[],
+  /** The catalog scope (host pairing, runtime) the entries were read under. */
+  scope: string
+): void {
   lastShownEntries.delete(key)
-  lastShownEntries.set(key, entries)
+  lastShownEntries.set(key, { entries, scope })
   if (lastShownEntries.size > MAX_LAST_SHOWN_ENTRY_SETS) {
     const oldest = lastShownEntries.keys().next().value
     if (oldest !== undefined) {
@@ -15,23 +21,31 @@ export function rememberLastShownEntries(key: string, entries: AgentPickerEntry[
   }
 }
 
+/**
+ * What the picker shows: the last read while agents load, then the fresh read, with the last
+ * models standing in only for agents still unread under the same catalog scope.
+ */
 export function withLastShownEntries(
-  live: AgentPickerEntry[],
-  last: AgentPickerEntry[] | undefined
+  live: AgentPickerEntry[] | null,
+  scope: string | null,
+  last: LastShownEntries | undefined
 ): AgentPickerEntry[] {
-  if (!live.length) {
-    return last ?? live
+  if (!live) {
+    return last?.entries ?? []
+  }
+  if (!last || last.scope !== scope) {
+    return live
   }
   return live.map((entry) => {
     const unread = entry.catalogRead === undefined || entry.catalogRead === 'pending'
-    const shown = unread && last?.find((e) => e.agent === entry.agent)
+    const shown = unread && last.entries.find((e) => e.agent === entry.agent)
     return shown && shown.catalogRead === 'settled'
       ? { ...entry, catalog: shown.catalog, catalogRead: shown.catalogRead }
       : entry
   })
 }
 
-export function lastShownEntriesFor(key: string): AgentPickerEntry[] | undefined {
+export function lastShownEntriesFor(key: string): LastShownEntries | undefined {
   return lastShownEntries.get(key)
 }
 

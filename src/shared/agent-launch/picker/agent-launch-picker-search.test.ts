@@ -1,5 +1,10 @@
 import { expect, it } from 'vitest'
-import { agentPickerSearchPattern } from './agent-launch-picker-search'
+import {
+  AGENT_PICKER_SEARCH_LIMIT,
+  agentPickerSearchPattern,
+  searchAgentPickerModels
+} from './agent-launch-picker-search'
+import type { AgentPickerEntry } from './agent-launch-picker'
 
 const matched = (label: string, query: string) =>
   [...label.matchAll(agentPickerSearchPattern(query) ?? /$^/g)].map((match) => match[0])
@@ -15,4 +20,30 @@ it('highlights the words search matched, however the query is punctuated', () =>
     'high'
   ])
   expect(agentPickerSearchPattern('  - ')).toBeNull()
+})
+
+it('bounds a named agent search however wide its catalog', () => {
+  const entry = (models: number): AgentPickerEntry => ({
+    agent: 'codex',
+    label: 'Codex',
+    rows: [],
+    surfaces: ['chat'],
+    defaultSurface: 'chat',
+    terminal: {},
+    structured: {},
+    catalog: {
+      origin: 'probe',
+      fetchedAt: 1,
+      models: Array.from({ length: models }, (_, index) => ({
+        id: `provider/model-${index}`,
+        label: `Model ${index}`,
+        isDefault: false,
+        efforts: []
+      }))
+    },
+    catalogRead: 'settled'
+  })
+  expect(searchAgentPickerModels([entry(200)], 'codex')).toHaveLength(AGENT_PICKER_SEARCH_LIMIT)
+  expect(searchAgentPickerModels([entry(2000)], 'codex')).toHaveLength(AGENT_PICKER_SEARCH_LIMIT)
+  expect(searchAgentPickerModels([entry(2000)], 'model')).toHaveLength(24)
 })

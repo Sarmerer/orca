@@ -79,8 +79,10 @@ function Harness({
   options = NO_OPTIONS,
   setOption,
   picked = null,
-  accept = true
+  accept = true,
+  pickerRequest
 }: {
+  pickerRequest?: { id: string; consume: () => void }
   onCommitRows: (rows: string) => void
   onSwitch?: (agent: string, options?: Readonly<Record<string, string>>) => void
   /** A saved pick of another agent, as the composer reports it. */
@@ -138,6 +140,7 @@ function Harness({
           snapshot={state.snapshot}
           isWorking={false}
           harnessSwitch={harnessSwitch}
+          pickerRequest={pickerRequest}
           defaultOpen
         />
       </Profiler>
@@ -202,19 +205,47 @@ it('picks the highlighted cross-agent search result with Enter', async () => {
   expect(onSwitch).toHaveBeenCalledWith('codex', { model: 'GPT-6.1 Terra' })
 })
 
-it('opens on a fixed-size loading frame, never a stand-in list, until the models load', () => {
+it("opens on the live chat's own models at once while its catalog loads", () => {
   const commits: string[] = []
   const loading = { ...entry('claude', 'Claude'), catalogRead: 'pending' as const }
-  const view = render(<Harness onCommitRows={(rows) => commits.push(rows)} entries={[loading]} />)
+  const verbose: SessionOptionDescriptor = {
+    id: 'verbose',
+    label: 'Verbose',
+    transport: 'agent-session',
+    settable: true,
+    valueSource: 'reported',
+    kind: { type: 'boolean', currentValue: false }
+  }
+  const view = render(
+    <Harness onCommitRows={(rows) => commits.push(rows)} entries={[loading]} options={[verbose]} />
+  )
+  const picker = document.querySelector<HTMLElement>('[data-agent-launch-picker]')
+  expect(picker?.hasAttribute('data-picker-loading')).toBe(false)
+  expect(document.querySelectorAll('[data-option-id="verbose"]')).toHaveLength(1)
+  expect(commitOf(commits.at(-1) ?? '').rows).toBe(MODELS.claude.join('|'))
+  // The catalog landing keeps the same list and its typed search for the rest of this open.
+  const search = screen.getByRole('combobox')
+  fireEvent.change(search, { target: { value: 'opus' } })
+  view.rerender(<Harness onCommitRows={(rows) => commits.push(rows)} options={[verbose]} />)
+  expect(screen.getByRole<HTMLInputElement>('combobox').value).toBe('opus')
+})
+
+it("opens a picked agent's pane on a fixed-size loading frame, never a stand-in list, until its models load", () => {
+  const commits: string[] = []
+  const picked = { agent: 'codex' }
+  const loading = [ENTRIES[0], { ...entry('codex', 'Codex'), catalogRead: 'pending' as const }]
+  const view = render(
+    <Harness onCommitRows={(rows) => commits.push(rows)} entries={loading} picked={picked} />
+  )
   const frame = document.querySelector<HTMLElement>('[data-agent-launch-picker]')
   expect(frame?.hasAttribute('data-picker-loading')).toBe(true)
   expect(commits.every((rows) => rows === '')).toBe(true)
 
-  view.rerender(<Harness onCommitRows={(rows) => commits.push(rows)} />)
-  const picker = document.querySelector<HTMLElement>('[data-agent-launch-picker]')
-  expect(picker?.hasAttribute('data-picker-loading')).toBe(false)
-  expect(picker?.style.height).toBe(frame?.style.height)
-  expect(commitOf(commits.at(-1) ?? '').rows).toBe(MODELS.claude.join('|'))
+  view.rerender(<Harness onCommitRows={(rows) => commits.push(rows)} picked={picked} />)
+  const pane = document.querySelector<HTMLElement>('[data-agent-launch-picker]')
+  expect(pane?.hasAttribute('data-picker-loading')).toBe(false)
+  expect(pane?.style.height).toBe(frame?.style.height)
+  expect(commitOf(commits.at(-1) ?? '').rows).toBe(MODELS.codex.join('|'))
 })
 
 it('returns a live option to the host value when the host refuses the write', async () => {
@@ -334,4 +365,53 @@ it("keeps another agent's pick when only the running agent's speed changes", asy
   })
   expect(setOption).toHaveBeenCalledWith('fastMode', true)
   expect(onSwitch).not.toHaveBeenCalled()
+})
+
+it("clears the search when a mouse pick shows another agent's pane", async () => {
+  const commits: string[] = []
+  render(<Harness onCommitRows={(rows) => commits.push(rows)} />)
+  const search = screen.getByPlaceholderText('Search all models and agents…')
+  await act(async () => {
+    fireEvent.change(search, { target: { value: 'GPT-6.1 Terra' } })
+  })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('option', { name: /GPT.*6\.1 Terra.*Codex/ }))
+  })
+  expect(screen.getByPlaceholderText<HTMLInputElement>('Search all models and agents…').value).toBe(
+    ''
+  )
+  expect(commitOf(commits.at(-1) ?? '').rows).toBe(MODELS.codex.join('|'))
+  // The rail marks matches only while a query is typed.
+  expect(document.querySelector('[data-match]')).toBeNull()
+})
+
+it("focuses a slash command's option on a cold open, once its control renders", async () => {
+  const effort: SessionOptionDescriptor = {
+    id: 'effort',
+    category: 'thought_level',
+    label: 'Effort',
+    transport: 'agent-session',
+    settable: true,
+    valueSource: 'reported',
+    kind: {
+      type: 'select',
+      currentValue: 'high',
+      choices: [
+        { value: 'low', label: 'Low' },
+        { value: 'high', label: 'High' }
+      ]
+    }
+  }
+  const loading = { ...entry('claude', 'Claude'), catalogRead: 'pending' as const }
+  await act(async () => {
+    render(
+      <Harness
+        onCommitRows={noop}
+        entries={[loading]}
+        options={[effort]}
+        pickerRequest={{ id: 'effort', consume: noop }}
+      />
+    )
+  })
+  expect(document.activeElement?.closest('[data-option-id="effort"]')).toBeTruthy()
 })

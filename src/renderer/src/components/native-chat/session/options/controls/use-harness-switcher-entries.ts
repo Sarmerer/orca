@@ -84,14 +84,25 @@ export function useHarnessSwitcherEntries(
     detectionTarget ?? null
   ])
   const settled = observation.model.state === 'settled'
+  const context =
+    observation.model.state === 'settled' ? observation.model.pickerContext : undefined
+  // Why: a re-paired host or another runtime can list other models under the same workspace.
+  const scope = settled
+    ? JSON.stringify([
+        context?.key ?? null,
+        context?.pairingRevision ?? null,
+        context?.runtimeId ?? null
+      ])
+    : null
   const entries = useMemo(
-    () => withLastShownEntries(settled ? observedEntries : [], lastShownEntriesFor(cacheKey)),
-    [settled, observedEntries, cacheKey]
+    () =>
+      withLastShownEntries(settled ? observedEntries : null, scope, lastShownEntriesFor(cacheKey)),
+    [settled, observedEntries, scope, cacheKey]
   )
   useLayoutEffect(() => {
-    if (settled) {
-      rememberLastShownEntries(cacheKey, entries)
+    if (scope !== null) {
+      rememberLastShownEntries(cacheKey, entries, scope)
     }
-  }, [settled, entries, cacheKey])
+  }, [scope, entries, cacheKey])
   return { entries, agentOrder, settled }
 }

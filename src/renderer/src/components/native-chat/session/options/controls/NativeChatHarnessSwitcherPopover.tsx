@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { useTranslate } from '@/i18n/use-translate'
 import { structuredAgentLabel } from '@/lib/agent-session/launch/structured-agent-session-launch-label'
@@ -30,6 +30,8 @@ import { NativeChatSessionOptionWriteGroup } from './NativeChatSessionOptionWrit
 import type { NativeChatHarnessSwitchControl } from '../structured/use-native-chat-harness-switch'
 import { catalogUnread, useHarnessSwitcherOpening } from './native-chat-harness-switcher-opening'
 import { useHarnessSwitcherEntries } from './use-harness-switcher-entries'
+import { applyLiveSearchPick, mergeStagedSearchPick } from './native-chat-harness-search-pick'
+import { useRequestedOptionFocus } from './native-chat-option-picker-request'
 import {
   buildHarnessSwitcherChatEntries,
   matchingHarnessSearchAgents,
@@ -51,6 +53,11 @@ type NativeChatHarnessSwitcherPopoverProps = {
   onAction: (descriptor: SessionOptionDescriptor) => void
   onClose: () => void
   onNotePick: () => void
+  /** A level picked with a model the session hasn't switched to yet; set once that model offers it. */
+  onDeferLiveEffort?: (model: string, effort: string) => void
+  /** A slash command's option to focus once its control renders. */
+  focusOptionId?: string | null
+  onOptionFocused?: () => void
 }
 
 /** The 38px search row, six 36px model rows and the effort footer, each with its border. */
@@ -71,6 +78,9 @@ function HarnessSwitcherBody({
   onAction,
   onClose,
   onNotePick,
+  onDeferLiveEffort,
+  focusOptionId,
+  onOptionFocused,
   pending
 }: NativeChatHarnessSwitcherPopoverProps & {
   /** Agents still loading with none shown yet: the picker stays hidden rather than flash a stand-in list. */
@@ -102,22 +112,39 @@ function HarnessSwitcherBody({
     ? (chatEntries.find((entry) => entry.agent === currentPaneAgent) ?? null)
     : null
   const showingLiveActive = currentPaneAgent === harnessSwitch.activeAgent
-  // The live chat lists its session's own models while the launch catalog has none or needs a CLI update.
+  // Why kept for the open: a list that swaps when the catalog lands would drop what the user typed.
+  const [openedOnSession] = useState(() => !paneEntry || catalogUnread(paneEntry))
+  // The live chat lists its session's own models while the launch catalog is unread, empty or needs a CLI update.
   const liveFromSession =
     showingLiveActive &&
     model.kind.type === 'select' &&
-    (Boolean(cliUpdate) || !paneEntry || agentPickerModels(paneEntry).length === 0)
+    (Boolean(cliUpdate) ||
+      openedOnSession ||
+      !paneEntry ||
+      catalogUnread(paneEntry) ||
+      agentPickerModels(paneEntry).length === 0)
   const refused = () => {
     if (isTuiAgent(harnessSwitch.selectedAgent)) {
       onSelectPane(harnessSwitch.selectedAgent)
     }
   }
-  const selectRailAgent = (next: TuiAgent) => {
-    setSearchQuery('')
+  // A pane change remounts the search input empty, so the shared query clears with it.
+  const showPane = (next: TuiAgent) => {
+    if (next !== currentPaneAgent) {
+      setSearchQuery('')
+    }
     onSelectPane(next)
+  }
+  const selectRailAgent = (next: TuiAgent) => {
+    showPane(next)
     commitHarnessRailPick(next, harnessSwitch, chatEntries, onNotePick, refused)
   }
-  const opening = useHarnessSwitcherOpening(Boolean(pending) || catalogUnread(paneEntry))
+  // The live chat's own controls are usable at once, so only another agent's pane waits on its models.
+  const opening = useHarnessSwitcherOpening(
+    !showingLiveActive && (Boolean(pending) || catalogUnread(paneEntry))
+  )
+  const bodyRef = useRef<HTMLDivElement>(null)
+  useRequestedOptionFocus(bodyRef, opening === 'ready', focusOptionId, onOptionFocused)
   const inlineOptions = options.filter(isInlineHarnessOptionRow)
   const extraOptions = options.filter((row) => !isInlineHarnessOptionRow(row))
   const orderedInlineOptions = [
@@ -157,16 +184,10 @@ function HarnessSwitcherBody({
     onPick: (result, close) => {
       onNotePick()
       const picked = switchOptionsFromChoices(result.choices) ?? {}
-      onSelectPane(result.entry.agent)
+      showPane(result.entry.agent)
       if (result.entry.agent === harnessSwitch.activeAgent) {
         // The live chat's own model and level are written in place, which drops another agent's pick.
-        const effort = options.find((option) => option.id === 'effort')
-        if (picked.model) {
-          setLiveOption(model, picked.model)
-        }
-        if (picked.effort && effort) {
-          setLiveOption(effort, picked.effort)
-        }
+        applyLiveSearchPick(picked, model, options, setLiveOption, onDeferLiveEffort)
         if (close) {
           onClose()
         }
@@ -175,7 +196,11 @@ function HarnessSwitcherBody({
       // A search pick edits the saved choices rather than replacing them; a refusal keeps it open.
       const staged = stagedHarnessSwitchOptions(result.entry.agent, harnessSwitch)
       void harnessSwitch
-        .switchTo(result.entry.agent, { ...staged, ...picked }, result.model.label)
+        .switchTo(
+          result.entry.agent,
+          mergeStagedSearchPick(staged, picked, result.model),
+          result.model.label
+        )
         .then((ok) => {
           if (!ok) {
             refused()
@@ -203,6 +228,7 @@ function HarnessSwitcherBody({
     <div
       // The list stops on a whole row, so no row is cut off at rest, footer or not.
       className="scrollbar-sleek flex min-h-0 flex-col overflow-y-auto [&_[cmdk-list]]:min-h-18 [&_[cmdk-list]]:max-h-[round(down,100%,36px)]! [&_[cmdk-root]]:min-h-28"
+      ref={bodyRef}
       style={{ height: bodyHeight }}
       data-agent-launch-picker="true"
       onKeyDownCapture={returnToAgentRail}
@@ -297,7 +323,11 @@ function HarnessSwitcherBody({
           onClose={onClose}
         />
       )}
-      {paneEntry && showingLiveActive && liveModelPane && extraOptions.length > 0 ? (
+      {paneEntry &&
+      !liveFromSession &&
+      showingLiveActive &&
+      liveModelPane &&
+      extraOptions.length > 0 ? (
         <NativeChatSessionOptionRows
           options={extraOptions}
           shownReason={null}

@@ -4,6 +4,7 @@ import {
   commitHarnessRailPick,
   harnessRailPick
 } from './native-chat-harness-switcher-options'
+import { mergeStagedSearchPick } from './native-chat-harness-search-pick'
 import type { AgentPickerEntry } from '../../../../../../../shared/agent-launch/picker/agent-launch-picker'
 
 const entry = (agent: 'claude' | 'codex', chat: boolean): AgentPickerEntry => ({
@@ -79,4 +80,21 @@ it('switches once per pick: picking the agent it already switched to calls nothi
   )
   expect(switchTo.mock.calls).toEqual([['codex', { model: 'gpt-6.2-sol' }]])
   expect(notePick).toHaveBeenCalledTimes(1)
+})
+
+it("drops a staged level the search result's model doesn't offer, and keeps one it does", () => {
+  const staged = { model: 'gpt-5.6-sol', effort: 'ultra' }
+  const efforts = (...values: string[]) => ({
+    efforts: values.map((value) => ({ value, label: value }))
+  })
+  expect(mergeStagedSearchPick(staged, { model: 'gpt-5.5' }, efforts('high', 'xhigh'))).toEqual({
+    model: 'gpt-5.5'
+  })
+  expect(mergeStagedSearchPick(staged, { model: 'gpt-5.7' }, efforts('high', 'ultra'))).toEqual({
+    model: 'gpt-5.7',
+    effort: 'ultra'
+  })
+  expect(
+    mergeStagedSearchPick(staged, { model: 'gpt-5.5', effort: 'high' }, efforts('high'))
+  ).toEqual({ model: 'gpt-5.5', effort: 'high' })
 })
