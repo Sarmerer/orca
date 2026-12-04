@@ -45,15 +45,6 @@ type JournalDomainQueueSelection = {
 const FROM_KIND = `(CASE WHEN json_valid(card.payload_json)
   THEN json_extract(card.payload_json,'$.body.from.kind') END)`
 
-// A held card never goes, so it is skipped in SQL, not decoded on every claim; one under an edit
-// lease still reaches the loop, which stops automatic selection at it. Guarded like FROM_KIND.
-const HOLD_REASON = `(CASE WHEN json_valid(card.payload_json)
-  THEN json_extract(card.payload_json,'$.holdReason') END)`
-const EDIT_HELD = `EXISTS(SELECT 1 FROM journal_edit_leases AS lease
-        WHERE lease.session_id=card.session_id AND lease.epoch=card.epoch
-          AND lease.message_id=card.message_id AND lease.card_revision=card.revision
-          AND lease.expires_at>?)`
-
 export type JournalDomainQueuePick =
   | { kind: 'selected'; card: QueuedMessageRow | null; owed?: QueuedMessageOwed }
   | { kind: 'needs-custody'; source: AgentMessageSource }
@@ -73,7 +64,10 @@ export function nextJournalDomainQueueCard(
     const rows = db
       .prepare(`SELECT card.message_id,card.revision,card.state,card.position,card.payload_json,card.item_owner_json,
       ${selection.picksWaitFor === undefined ? 'NULL' : FROM_KIND} AS from_kind,
-      ${EDIT_HELD} AS edit_held
+      EXISTS(SELECT 1 FROM journal_edit_leases AS lease
+        WHERE lease.session_id=card.session_id AND lease.epoch=card.epoch
+          AND lease.message_id=card.message_id AND lease.card_revision=card.revision
+          AND lease.expires_at>?) AS edit_held
       ${
         pauseHead
           ? `,EXISTS(SELECT 1 FROM journal_queue_clear_members member
@@ -85,14 +79,12 @@ export function nextJournalDomainQueueCard(
         AND card.state IN ('waiting','returned')
         ${after ? 'AND (card.position,card.message_id)>(?,?)' : ''}
         ${pastWaitingPick ? `AND ${FROM_KIND}='agent'` : ''}
-        AND (${HOLD_REASON} IS NULL OR ${EDIT_HELD})
       ORDER BY card.position,card.message_id LIMIT 64`)
       .all(
         selection.now,
         target.sessionId,
         target.epoch,
-        ...(after ? [after.position, after.messageId] : []),
-        selection.now
+        ...(after ? [after.position, after.messageId] : [])
       )
     if (rows.length === 0) {
       return { kind: 'selected', card: null }
