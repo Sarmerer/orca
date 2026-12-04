@@ -279,6 +279,13 @@ const GUEST_PREAMBLE = [
   '  require_listable "$folder"',
   '  real_dir "$home" || return 1',
   '  require_listable "$home"',
+  '}',
+  'retained_entries() {',
+  '  local entry',
+  '  while IFS= read -r -d "" entry; do',
+  '    kept "$entry" || continue',
+  '    if [ "${1:-}" != dirs ] || [ -d "$entry" ]; then printf "%s\\0" "$entry"; fi',
+  '  done < <(entries "$home")',
   '}'
 ]
 
@@ -290,10 +297,12 @@ export const GUEST_REMOVE_KEEPING_HISTORY_SCRIPT = [
   'remove() { rm -rf -- "$1" || failed=1; }',
   'if listable_home; then',
   '  while IFS= read -r -d "" entry; do',
-  '    if [ "${2:-}" = delete ] || ! kept "$entry"; then remove "$entry"',
-  // find -delete on an empty folder is rmdir, which refuses one a writer just filled.
-  '    elif [ -d "$entry" ]; then find "$entry" -depth -type d -empty -delete 2>/dev/null; fi',
+  '    if [ "${2:-}" = delete ] || ! kept "$entry"; then remove "$entry"; fi',
   '  done < <(entries "$home")',
+  // find -delete on an empty folder is rmdir, which refuses one a writer just filled.
+  '  if [ "${2:-}" != delete ]; then',
+  `    retained_entries dirs | xargs -0 -r bash -c 'find "$@" -depth -type d -empty -delete' find 2>/dev/null`,
+  '  fi',
   'fi',
   'while IFS= read -r -d "" entry; do',
   '  { [ "$entry" = "$home" ] && real_dir "$home"; } || remove "$entry"',
@@ -315,11 +324,6 @@ export const GUEST_REMOVE_KEEPING_HISTORY_SCRIPT = [
 export const GUEST_MEASURE_HISTORY_SCRIPT = [
   ...GUEST_PREAMBLE,
   'listable_home || { printf "0\\n"; exit; }',
-  'retained_entries() {',
-  '  while IFS= read -r -d "" entry; do',
-  '    if kept "$entry"; then printf "%s\\0" "$entry"; fi',
-  '  done < <(entries "$home")',
-  '}',
   // xargs bounds argv size; file names stay NUL-delimited throughout.
   `retained_entries | xargs -0 -r bash -c 'find "$@" -type f -printf "%s\\n"' find | awk '{ s += $1 } END { printf "%.0f\\n", s }'`
 ].join('\n')

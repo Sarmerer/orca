@@ -1,5 +1,7 @@
 import type { RuntimeRpcResponse } from '../../../../../shared/remote-runtime/rpc/runtime-rpc-envelope'
 import type { RuntimeClientTarget } from '../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
+import { createNonSecureContextUuid } from '../../../../../shared/identifiers/non-secure-context-uuid'
+import { throwIfSignalAborted } from '../../../../../shared/concurrency/abort-signal-reason'
 import { subscribeRuntimeEnvironment } from '../environment-revisions/runtime-environment-pairing-refresh'
 import { getRuntimeEnvironmentRevision } from '../environment-revisions/runtime-environment-revision'
 
@@ -16,8 +18,11 @@ export async function subscribeRuntimeRpc(
   target: RuntimeClientTarget,
   method: string,
   params: unknown,
-  handlers: RuntimeRpcSubscriptionHandlers
+  handlers: RuntimeRpcSubscriptionHandlers,
+  signal?: AbortSignal
 ): Promise<{ unsubscribe: () => void }> {
+  throwIfSignalAborted(signal)
+  const subscriptionId = signal ? createNonSecureContextUuid() : undefined
   const onResponse = (response: RuntimeRpcResponse<unknown>): void => {
     if (!response.ok) {
       handlers.onError(response.error)
@@ -25,17 +30,43 @@ export async function subscribeRuntimeRpc(
     }
     handlers.onEvent(response.result, response._meta.runtimeId)
   }
-  if (target.kind === 'local') {
-    return window.api.runtime.subscribe({ method, params }, onResponse)
+  const pending =
+    target.kind === 'local'
+      ? window.api.runtime.subscribe({ method, params, subscriptionId }, onResponse)
+      : subscribeRuntimeEnvironment(
+          {
+            subscriptionId,
+            selector: target.environmentId,
+            method,
+            params,
+            timeoutMs: 15_000,
+            expectedEnvironmentPairingRevision: getRuntimeEnvironmentRevision(target.environmentId)
+          },
+          { onResponse, onError: handlers.onError, onClose: handlers.onClose }
+        )
+  if (!signal || !subscriptionId) {
+    return pending
   }
-  return subscribeRuntimeEnvironment(
-    {
-      selector: target.environmentId,
-      method,
-      params,
-      timeoutMs: 15_000,
-      expectedEnvironmentPairingRevision: getRuntimeEnvironmentRevision(target.environmentId)
-    },
-    { onResponse, onError: handlers.onError, onClose: handlers.onClose }
-  )
+  const cancelPending = (): void => {
+    const args = { subscriptionId }
+    const cancel =
+      target.kind === 'local'
+        ? window.api.runtime.cancelSubscription?.(args)
+        : window.api.runtimeEnvironments.cancelSubscription(args)
+    void Promise.resolve(cancel).catch(() => undefined)
+  }
+  signal.addEventListener('abort', cancelPending, { once: true })
+  if (signal.aborted) {
+    cancelPending()
+  }
+  try {
+    const subscription = await pending
+    if (signal.aborted) {
+      subscription.unsubscribe()
+      throwIfSignalAborted(signal)
+    }
+    return subscription
+  } finally {
+    signal.removeEventListener('abort', cancelPending)
+  }
 }

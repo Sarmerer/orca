@@ -8,6 +8,7 @@ import { resolveWslInteropSpawnCwd } from './wsl-interop-spawn-directory'
 import { buildWslExecArgs } from '../../../shared/shell/wsl/wsl-login-shell-command'
 import { getWslGuestEnvironment, type WslGuestEnvironment } from './wsl-guest-environment'
 import { resolveWslExecutablePath } from './wsl-executable-path'
+import type { WslProcessGroupTermination } from './wsl-process-group-termination'
 
 /** Shared WSL argv/environment/payload rules; see docs/reference/wsl-command-execution.md. */
 
@@ -48,6 +49,7 @@ export type WslSpec = WslCommand & {
   timeoutMs?: number
   maxOutputBytes?: number
   signal?: AbortSignal
+  guestTermination?: WslProcessGroupTermination
   /** Guest stdin, so secrets stay off the command line; the command must fit argv delivery. */
   input?: string
 }
@@ -132,7 +134,8 @@ function buildGuestArgv(
   const argv = environment
     ? [environment.envBinary, `PATH=${environment.path}`, `HOME=${environment.home}`, ...command]
     : command
-  return withGuestCwd(spec.cwd, argv)
+  const inDirectory = withGuestCwd(spec.cwd, argv)
+  return spec.guestTermination?.wrapGuestArgs(inDirectory) ?? inDirectory
 }
 
 async function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | null> {
@@ -224,14 +227,15 @@ export async function runWslProcess(spec: WslSpec): Promise<WslResult> {
     input: delivery === 'stdin' ? spec.script : spec.input,
     timeoutMs: remainingMs,
     maxOutputBytes: spec.maxOutputBytes,
-    signal: spec.signal
+    signal: spec.signal,
+    terminationBarrier: spec.guestTermination
   })
 
   return {
     environmentResolved: !wantsEnvironment || environment !== null,
     code: result.code,
     stdout: result.stdout,
-    stderr: result.stderr,
+    stderr: spec.guestTermination?.stripControlOutput(result.stderr) ?? result.stderr,
     timedOut: result.timedOut,
     outputTruncated: result.outputTruncated ?? false
   }

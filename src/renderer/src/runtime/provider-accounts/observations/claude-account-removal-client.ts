@@ -60,6 +60,10 @@ export async function measureClaudeRetainedHistory(
   signal: AbortSignal
 ): Promise<{ bytes: number }> {
   throwIfSignalAborted(signal)
+  const deadline = AbortSignal.any([
+    signal,
+    AbortSignal.timeout(REMOTE_ACCOUNT_MUTATION_TIMEOUT_MS)
+  ])
   const result = Promise.withResolvers<{ bytes: number }>()
   let finished = false
   let unsubscribe: (() => void) | undefined
@@ -84,7 +88,8 @@ export async function measureClaudeRetainedHistory(
       },
       onError: result.reject,
       onClose: () => result.reject(new Error('Claude history size connection closed'))
-    }
+    },
+    deadline
   ).then((subscription) => {
     if (finished) {
       subscription.unsubscribe()
@@ -93,10 +98,7 @@ export async function measureClaudeRetainedHistory(
     }
   }, result.reject)
   try {
-    return await waitForPromiseWithSignal(
-      result.promise,
-      AbortSignal.any([signal, AbortSignal.timeout(REMOTE_ACCOUNT_MUTATION_TIMEOUT_MS)])
-    )
+    return await waitForPromiseWithSignal(result.promise, deadline)
   } finally {
     finished = true
     unsubscribe?.()

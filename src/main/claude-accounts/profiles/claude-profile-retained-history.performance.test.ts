@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type * as FsPromises from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { createSharedCancellableReader } from '../../../shared/concurrency/shared-cancellable-reader'
 import {
   GUEST_MEASURE_HISTORY_SCRIPT,
+  GUEST_REMOVE_KEEPING_HISTORY_SCRIPT,
   measureRetainedClaudeHistory
 } from './claude-profile-retained-history'
 
@@ -72,6 +73,17 @@ it.each([100, 1000])('stops filesystem work at the last consumer (%i files)', as
   await expect(reader.read(read, 'reopened')).resolves.toBe(size)
 })
 
+function runGuestWithFindCount(script: string, folder: string, counter: string) {
+  const counted = [
+    'export FIND_COUNT=$2',
+    'find() { printf "." >> "$FIND_COUNT"; command find "$@"; }',
+    'export -f find',
+    'set -- "$1" keep',
+    script
+  ].join('\n')
+  return spawnSync('bash', ['-c', counted, 'bash', folder, counter], { encoding: 'utf8' })
+}
+
 it.skipIf(process.platform !== 'linux').each([10, 100])(
   'measures %i WSL entries in one find process',
   (size) => {
@@ -80,15 +92,24 @@ it.skipIf(process.platform !== 'linux').each([10, 100])(
     for (let index = 0; index < size; index += 1) {
       writeFileSync(join(home, `history.jsonl.orca-profile-merge-${index}`), 'x')
     }
-    const script = [
-      'export FIND_COUNT=$2',
-      'find() { printf "." >> "$FIND_COUNT"; command find "$@"; }',
-      'export -f find',
-      GUEST_MEASURE_HISTORY_SCRIPT
-    ].join('\n')
-    const result = spawnSync('bash', ['-c', script, 'bash', folder, count], { encoding: 'utf8' })
+    const result = runGuestWithFindCount(GUEST_MEASURE_HISTORY_SCRIPT, folder, count)
     expect(result.status).toBe(0)
     expect(result.stdout.trim()).toBe(String(size))
+    expect(readFileSync(count, 'utf8')).toBe('.')
+  }
+)
+
+it.skipIf(process.platform !== 'linux').each([10, 100])(
+  'prunes %i empty WSL directories in one find process',
+  (size) => {
+    const { root, folder, home } = fixture()
+    const count = join(root, 'find-count')
+    for (let index = 0; index < size; index += 1) {
+      mkdirSync(join(home, `projects.${index}.orca-profile-merge`, 'empty'), { recursive: true })
+    }
+    const result = runGuestWithFindCount(GUEST_REMOVE_KEEPING_HISTORY_SCRIPT, folder, count)
+    expect(result.status).toBe(0)
+    expect(existsSync(folder)).toBe(false)
     expect(readFileSync(count, 'utf8')).toBe('.')
   }
 )

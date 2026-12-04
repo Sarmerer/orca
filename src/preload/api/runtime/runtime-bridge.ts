@@ -26,11 +26,19 @@ export const runtimeApi = {
     params?: unknown
     orchestration?: { contractVersion: number; requestId: string }
   }): Promise<RuntimeRpcResponse<unknown>> => ipcRenderer.invoke('runtime:call', args),
+  cancelSubscription: (args: { subscriptionId: string }): void =>
+    ipcRenderer.send('runtime:unsubscribe', args),
   subscribe: async (
-    args: { method: string; params?: unknown },
+    {
+      subscriptionId = `desktop-${crypto.randomUUID()}`,
+      ...args
+    }: {
+      subscriptionId?: string
+      method: string
+      params?: unknown
+    },
     callback: (response: RuntimeRpcResponse<unknown>) => void
   ): Promise<RuntimeEnvironmentSubscriptionHandle> => {
-    const subscriptionId = `desktop-${crypto.randomUUID()}`
     const channel = `runtime:subscription:${subscriptionId}`
     const listener = (_event: Electron.IpcRendererEvent, response: RuntimeRpcResponse<unknown>) =>
       callback(response)

@@ -9,6 +9,7 @@ import { WSL_CLAUDE_PROFILE_HELPER_FILENAME } from '../../../../shared/remote-ru
 import { parseWslUncPath, toWindowsWslPath } from '../../../../shared/file-access/wsl-paths'
 import { getWslHomeAsync, listRunningWslDistrosAsync } from '../../../wsl/discovery/distro-catalog'
 import { waitForPromiseWithSignal } from '../../../../shared/concurrency/abort-signal-reason'
+import { createWslProcessGroupTermination } from '../../../wsl/execution/wsl-process-group-termination'
 import { runWslProcess, type WslSpec } from '../../../wsl/execution/wsl-runner'
 import { runWslGuestNodeHelper } from '../../../wsl/execution/wsl-guest-node-helper'
 import { describeWslProcessFailure } from '../../../wsl/execution/wsl-process-failure'
@@ -223,15 +224,16 @@ export class ClaudeWslProfileRouter {
     accountId: string,
     signal: AbortSignal
   ): Promise<number> {
-    const { GUEST_MEASURE_HISTORY_SCRIPT } = await import('../claude-profile-retained-history')
     const folder = await waitForPromiseWithSignal(this.accountFolder(distro, accountId), signal)
+    const { GUEST_MEASURE_HISTORY_SCRIPT } = await import('../claude-profile-retained-history')
     const bytes = Number(
       await runGuest(distro, {
         script: GUEST_MEASURE_HISTORY_SCRIPT,
         args: [folder],
         shell: 'bash',
         loginPath: 'none',
-        signal
+        signal,
+        guestTermination: createWslProcessGroupTermination(distro)
       })
     )
     if (!Number.isSafeInteger(bytes) || bytes < 0) {

@@ -47,9 +47,10 @@ export type RuntimeApi = {
       orchestration?: { contractVersion: number; requestId: string }
     }) => Promise<RuntimeRpcResponse<unknown>>
     subscribe: (
-      args: { method: string; params?: unknown },
+      args: { subscriptionId?: string; method: string; params?: unknown },
       callback: (response: RuntimeRpcResponse<unknown>) => void
     ) => Promise<RuntimeEnvironmentSubscriptionHandle>
+    cancelSubscription?: (args: { subscriptionId: string }) => void | Promise<void>
     getTerminalFitOverrides: () => Promise<
       { ptyId: string; mode: 'mobile-fit' | 'remote-desktop-fit'; cols: number; rows: number }[]
     >

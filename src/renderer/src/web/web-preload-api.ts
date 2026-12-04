@@ -76,6 +76,7 @@ function createWebPreloadApi(): Omit<Partial<PreloadApi>, 'settings' | 'plugins'
   plugins: Partial<PreloadApi['plugins']>
   speech: Partial<PreloadApi['speech']>
 } {
+  const runtimeEnvironments = createRuntimeEnvironmentsApi()
   return {
     ...createWebAppApi(),
     ...createWebStarNagApi(),
@@ -92,10 +93,10 @@ function createWebPreloadApi(): Omit<Partial<PreloadApi>, 'settings' | 'plugins'
     ...createWebWorkspaceSessionApi(),
     ...createWebOnboardingApi(),
     ...createWebGithubCacheApi(),
-    runtime: createWebRuntimeApi(),
+    runtime: createWebRuntimeApi(runtimeEnvironments),
     nativeChat: createWebNativeChatApi(),
     speech: createWebSpeechApi(),
-    runtimeEnvironments: createRuntimeEnvironmentsApi(),
+    runtimeEnvironments,
     repos: createReposApi(),
     worktrees: createWorktreesApi(),
     workspaceCleanup: createWorkspaceCleanupApi(),

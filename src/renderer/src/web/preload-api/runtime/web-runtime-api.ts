@@ -8,14 +8,23 @@ import {
 } from '../../runtime/client/web-runtime-session'
 import { noopUnsubscribe } from '../web-storage'
 
-export function createWebRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime']> {
+export function createWebRuntimeApi(
+  runtimeEnvironments: Pick<PreloadApi['runtimeEnvironments'], 'subscribe' | 'cancelSubscription'>
+): NonNullable<Partial<PreloadApi>['runtime']> {
   return {
     syncAgentStatus: async () => ({ accepted: false, reason: 'superseded' }),
     syncWindowGraph: async (_graph: RuntimeSyncWindowGraph) => getRemoteRuntimeStatus(),
     getStatus: () => getRemoteRuntimeStatus(),
     call: ({ method, params }) => callRuntimeEnvelope(method, params),
-    subscribe: async ({ method, params }, callback) => {
+    cancelSubscription: runtimeEnvironments.cancelSubscription,
+    subscribe: async ({ subscriptionId, method, params }, callback) => {
       const environment = requireActiveEnvironment()
+      if (subscriptionId) {
+        return runtimeEnvironments.subscribe(
+          { subscriptionId, selector: environment.id, method, params },
+          { onResponse: callback }
+        )
+      }
       const subscription = await getClientForEnvironment(environment).subscribe(method, params, {
         onResponse: callback
       })

@@ -10,6 +10,10 @@ import {
   createSharedCancellableReader,
   type SharedCancellableReader
 } from '../../shared/concurrency/shared-cancellable-reader'
+import {
+  getKeyedSerializedQueueTail,
+  runKeyedSerializedOperation
+} from '../../shared/concurrency/keyed-serialized-operations'
 import type { Store } from '../persistence/loading-store/store'
 import { isWslDistroRunning } from '../wsl/discovery/wsl-background-distro-gate'
 import { getDefaultWslDistro, getWslHome } from '../wsl/discovery/distro-catalog'
@@ -35,6 +39,7 @@ export class ClaudeRuntimeAuthService {
   private readonly dataRoot = getAppEnvironment().getPath('userData')
   private mutationQueue: Promise<unknown> = Promise.resolve()
   private readonly measurements = new Map<string, SharedCancellableReader<number>>()
+  private readonly measurementRuns = new Map<string, Promise<void>>()
 
   constructor(
     private readonly store: Pick<Store, 'getSettings'>,
@@ -152,18 +157,24 @@ export class ClaudeRuntimeAuthService {
     const reader = this.measurements.get(key) ?? createSharedCancellableReader<number>(0)
     this.measurements.set(key, reader)
     try {
-      const read = reader.read(
-        (signal) =>
-          wsl
+      const read = reader.read(async (signal) => {
+        // Reopen waits for the previous guest group or filesystem workers to stop.
+        await waitForPromiseWithSignal(
+          getKeyedSerializedQueueTail(this.measurementRuns, key),
+          signal
+        )
+        return runKeyedSerializedOperation(this.measurementRuns, key, async () => {
+          throwIfSignalAborted(signal)
+          return wsl
             ? wsl.router.measureRetainedHistory(wsl.distro, accountId, signal)
             : measureClaudeAccountRetainedHistory(
                 this.dataRoot,
                 accountId,
                 this.router.systemDefaultHome(),
                 signal
-              ),
-        consumer
-      )
+              )
+        })
+      }, consumer)
       return await waitForPromiseWithSignal(read, consumer)
     } finally {
       reader.release(consumer)

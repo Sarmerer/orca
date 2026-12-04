@@ -16,7 +16,7 @@ import type { WslGitReadEnvironment } from './wsl-git-read-environment'
 import {
   createWslProcessGroupTermination,
   type WslProcessGroupTermination
-} from '../process-capture/wsl-process-group-termination'
+} from '../../../wsl/execution/wsl-process-group-termination'
 import { translateUncArgForWsl } from './wsl-path-translation'
 import { wslGuestShellPaths } from '../../../wsl/filesystem/wsl-guest-drive-path'
 import { resolveWslInteropSpawnCwd } from '../../../wsl/execution/wsl-interop-spawn-directory'
