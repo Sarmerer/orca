@@ -231,7 +231,7 @@ export function evaluateTaggedContinuationAdmission(
   },
   facts: Pick<
     JournalWriterHostFacts,
-    'reopenFloor' | 'mail' | 'noWaitingCards' | 'firstWaitingPosition'
+    'reopenFloor' | 'mail' | 'noWaitingCards' | 'firstWaitingPosition' | 'waitingCardIds'
   > & {
     send: {
       continuingUnadmitted: readonly string[]
@@ -263,6 +263,7 @@ export function evaluateTaggedContinuationAdmission(
       ...(facts.firstWaitingPosition !== undefined
         ? { minWaitingPosition: facts.firstWaitingPosition }
         : {}),
+      ...(facts.waitingCardIds !== undefined ? { waitingCardIds: facts.waitingCardIds } : {}),
       ...(input.knownNonUsageLimitTurnItemId !== undefined
         ? { knownNonUsageLimitTurnItemId: input.knownNonUsageLimitTurnItemId }
         : {})

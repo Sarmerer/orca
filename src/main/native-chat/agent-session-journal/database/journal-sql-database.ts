@@ -1,4 +1,5 @@
 import { JournalSqlForkCopy } from '../journal-sql-fork-copy'
+import { waitingQueueCommitFields } from '../journal-domain-queue-revision'
 import type { JournalForkPreparationInput } from '../journal-fork-preparation'
 import { randomUUID } from 'node:crypto'
 import type { AgentSessionJournalIdentity } from '../../../../shared/agent-session/journal/agent-session-journal-identity'
@@ -270,10 +271,10 @@ export class JournalSqlDatabase {
       if (head.kind !== 'metadata') {
         throw new Error('journal reader returned no opening head')
       }
-      const { cursor, queueRevision, queueWaitingCount, queueFirstWaitingPosition } = head
-      const open = { cursor, queueRevision, queueWaitingCount, queueFirstWaitingPosition }
+      const { cursor, queueRevision, physicalCursor: value } = head
+      const q = waitingQueueCommitFields(head)
       const empty = { inputChanged: false, items: [], keys: [], inputKeys: [], effects: [] }
-      return { target, commit: { ...open, value: head.physicalCursor, ...empty } }
+      return { target, commit: { cursor, queueRevision, value, ...q, ...empty } }
     })
   }
 

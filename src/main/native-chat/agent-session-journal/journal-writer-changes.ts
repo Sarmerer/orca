@@ -45,6 +45,7 @@ export type JournalWriterCommit = {
   queueRevision?: string
   queueWaitingCount?: number
   queueFirstWaitingPosition?: number | null
+  queueWaitingIds?: readonly string[]
   keys: { collection: string; key: unknown; deleted: boolean }[]
   items: (
     | { itemId: string; deleted: true; revision: number }

@@ -49,6 +49,10 @@ export class JournalSqlCommand {
               result.queueWaitingCount !== undefined
                 ? result.queueFirstWaitingPosition
                 : forkBounds!.firstPosition,
+            queueWaitingIds:
+              result.queueWaitingCount !== undefined
+                ? result.queueWaitingIds
+                : forkBounds!.waitingIds,
             forkInstalled: {
               epoch: command.target.epoch,
               boundary:

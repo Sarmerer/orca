@@ -134,6 +134,7 @@ export function readJournalDomainEntity(
         queueRevision: `${scope.epoch}:${Number(head.queue_revision)}`,
         queueWaitingCount: waiting.count,
         queueFirstWaitingPosition: waiting.firstPosition,
+        ...(waiting.waitingIds !== undefined ? { queueWaitingIds: waiting.waitingIds } : {}),
         lastActivityAt: Number(head.last_activity_at),
         historyOrigin
       }

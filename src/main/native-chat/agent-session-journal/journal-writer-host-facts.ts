@@ -41,6 +41,8 @@ export type JournalWriterHostFacts = {
   noWaitingCards?: true
   /** Earliest waiting card position cached on the serialized store; lets upgraded v2 journals skip returned prefixes. */
   firstWaitingPosition?: number
+  /** Complete ordered waiting card IDs when waitingCount <= 64, letting upgraded v2 resolve waiting cards by PK without scanning returned gaps. */
+  waitingCardIds?: readonly string[]
 }
 
 export type JournalStopSettleFact = { sequence: number; settle: JournalStopSettle }

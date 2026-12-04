@@ -76,7 +76,7 @@ export function finishJournalSqlCommand(
   const waitingBounds =
     command.operation.kind === 'send-admission' && result.cards.length === 0
       ? command.facts?.noWaitingCards
-        ? { count: 0, firstPosition: null }
+        ? { count: 0, firstPosition: null, waitingIds: [] as readonly string[] }
         : undefined
       : commandMayChangeWaitingCards(command.operation.kind, result.cards.length)
         ? readJournalDomainWaitingQueueBounds(db, command.target.sessionId, queue.epoch)
@@ -92,7 +92,10 @@ export function finishJournalSqlCommand(
     ...(waitingBounds !== undefined
       ? {
           queueWaitingCount: waitingBounds.count,
-          queueFirstWaitingPosition: waitingBounds.firstPosition
+          queueFirstWaitingPosition: waitingBounds.firstPosition,
+          ...(waitingBounds.waitingIds !== undefined
+            ? { queueWaitingIds: waitingBounds.waitingIds }
+            : {})
         }
       : {}),
     keys: [],

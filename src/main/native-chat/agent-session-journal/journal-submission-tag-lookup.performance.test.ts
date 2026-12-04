@@ -544,7 +544,8 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       clientMessageId: string,
       noWaitingCards = true,
       firstWaitingPosition?: number,
-      fence = 1
+      fence = 1,
+      waitingCardIds?: readonly string[]
     ) => {
       database.exec('BEGIN')
       try {
@@ -585,6 +586,7 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
               },
               ...(noWaitingCards ? { noWaitingCards: true as const } : {}),
               ...(firstWaitingPosition !== undefined ? { firstWaitingPosition } : {}),
+              ...(waitingCardIds !== undefined ? { waitingCardIds } : {}),
               send: {
                 handle: 'owner-1',
                 record: {
@@ -785,7 +787,7 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       EPOCH
     )
 
-    // With 1,000 returned cards before AND 1,000 between two waiting cards, tagged admission uses position>=? + LIMIT 1 (0 prefix/gap scans, 0 COUNT(*) recounts).
+    // With 1,000 returned cards before AND 1,000 between a held waiting card and an eligible second card, cached waitingIds resolves both by PK (0 range scans, 0 COUNT(*)).
     for (let i = 131; i <= 2001; i++) {
       if (i !== 1001) {
         insertCard.run(SESSION, EPOCH, i === 1002 ? 'ret-after' : `ret-${i}`, i, 'NOT_VALID_JSON')
@@ -794,70 +796,66 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     const insertTailWait = realPrepare(
       `INSERT INTO journal_queue_cards(session_id, epoch, message_id, revision, state, position, payload_json, item_owner_json) VALUES (?, ?, ?, 1, 'waiting', ?, ?, '{"fence":1}')`
     )
-    insertTailWait.run(SESSION, EPOCH, 'wait-tail', 1001, cardPayload)
-    insertTailWait.run(SESSION, EPOCH, 'wait-tail-2', 2002, 'NOT_VALID_JSON')
-    // A later edit hold (pos 1002) does NOT preempt an earlier waiting card (pos 1001): returns continuationSuperseded.
+    const heldPayload = JSON.stringify({ ...JSON.parse(cardPayload), holdReason: 'user' })
+    insertTailWait.run(SESSION, EPOCH, 'wait-tail', 1001, heldPayload)
+    insertTailWait.run(SESSION, EPOCH, 'wait-tail-2', 2002, cardPayload)
+    // Edit hold on pos 1002 sits BEFORE eligible wait-tail-2 (pos 2002), so returns claimConflicted without scanning the 1,000 returned gap cards.
     realPrepare(
       `INSERT INTO journal_edit_leases(session_id, epoch, owner_id, caller_key, edit_id, message_id, card_revision, expires_at) VALUES (?, ?, 'owner-1', 'caller-1', 'edit-late', 'ret-after', 1, ?)`
     ).run(SESSION, EPOCH, 1_800_000_000_000)
     const bounds = readJournalDomainWaitingQueueBounds(database, SESSION, EPOCH)
-    expect(bounds).toEqual({ count: 2, firstPosition: 1001 })
+    expect(bounds).toEqual({
+      count: 2,
+      firstPosition: 1001,
+      waitingIds: ['wait-tail', 'wait-tail-2']
+    })
+    const admitWithBounds = (id: string) =>
+      admitTagged(id, false, bounds.firstPosition!, 1, bounds.waitingIds).value
     preparedSql.length = 0
-    expect(
-      admitTagged('1700000003004-0123456789abcdef0123456789abcdef', false, bounds.firstPosition!)
-        .value
-    ).toMatchObject({ kind: 'refused', refusal: { details: { reason: 'continuationSuperseded' } } })
+    expect(admitWithBounds('1700000003004-0123456789abcdef0123456789abcdef')).toMatchObject({
+      kind: 'refused',
+      refusal: { details: { reason: 'claimConflicted' } }
+    })
     expect(preparedSql.filter((sql) => sql.includes('COUNT(*)'))).toEqual([])
-    const waitingQueries = preparedSql.filter((sql) => sql.includes("card.state='waiting'"))
-    expect(waitingQueries).toHaveLength(1)
-    expect(waitingQueries[0]).toContain('AND card.position>=?')
-    expect(waitingQueries[0]).toContain('LIMIT 1')
-    const waitingPlan = realPrepare(`EXPLAIN QUERY PLAN ${waitingQueries[0]!}`)
-      .all(1_700_000_000_000, SESSION, EPOCH, bounds.firstPosition!)
+    const pkQueries = preparedSql.filter((sql) => sql.includes("AND card.state='waiting'"))
+    expect(pkQueries).toHaveLength(2)
+    expect(pkQueries[0]).toContain('AND card.message_id=?')
+    const pkPlan = realPrepare(`EXPLAIN QUERY PLAN ${pkQueries[0]!}`)
+      .all(1_700_000_000_000, SESSION, EPOCH, 'wait-tail')
       .map((r) => String(r.detail))
       .join(' | ')
-    expect(waitingPlan).toContain(
-      upgradedV2 ? 'USING INDEX journal_queue_order' : 'USING INDEX journal_queue_waiting'
+    expect(pkPlan).toContain(
+      'sqlite_autoindex_journal_queue_cards_1 (session_id=? AND epoch=? AND message_id=?)'
     )
-    expect(waitingPlan).toContain('position>?')
     realPrepare('DELETE FROM journal_edit_leases WHERE session_id=? AND epoch=?').run(
       SESSION,
       EPOCH
     )
+    preparedSql.length = 0
+    expect(admitWithBounds('1700000003007-0123456789abcdef0123456789abcdef')).toMatchObject({
+      kind: 'refused',
+      refusal: { details: { reason: 'continuationSuperseded' } }
+    })
+    expect(preparedSql.filter((sql) => sql.includes("AND card.state='waiting'"))).toHaveLength(2)
 
     // Lazy card decoding: with 64 waiting cards and an edit lease on card 1, automatic selection decodes 0 card bodies.
     realPrepare('DELETE FROM journal_queue_cards WHERE session_id=? AND epoch=?').run(
       SESSION,
       EPOCH
     )
-    const insertWaiting = realPrepare(
-      `INSERT INTO journal_queue_cards(
-        session_id, epoch, message_id, revision, state, position, payload_json, item_owner_json
-      ) VALUES (?, ?, ?, 1, 'waiting', ?, ?, '{"fence":1}')`
-    )
     for (let i = 1; i <= 64; i++) {
-      insertWaiting.run(SESSION, EPOCH, `wait-${i}`, i, i === 1 ? cardPayload : 'NOT_VALID_JSON')
+      insertTailWait.run(SESSION, EPOCH, `wait-${i}`, i, i === 1 ? cardPayload : 'NOT_VALID_JSON')
     }
     realPrepare(
-      `INSERT INTO journal_edit_leases(session_id, epoch, owner_id, caller_key, edit_id, message_id, card_revision, expires_at)
-       VALUES (?, ?, 'owner-1', 'caller-1', 'edit-1', 'wait-1', 1, ?)`
+      `INSERT INTO journal_edit_leases(session_id, epoch, owner_id, caller_key, edit_id, message_id, card_revision, expires_at) VALUES (?, ?, 'owner-1', 'caller-1', 'edit-1', 'wait-1', 1, ?)`
     ).run(SESSION, EPOCH, 1_800_000_000_000)
-    // Automatic selection returns null before decoding any of the 64 rows (invalid JSON in cards 2..64 would throw if decoded).
-    expect(
-      nextJournalDomainQueueCard(database, target, {
-        reopenFloor: null,
-        now: 1_700_000_000_000,
-        automatic: true,
-        steer: false
-      })
-    ).toEqual({ kind: 'selected', card: null })
-    // Manual selection picks card 1 (flagging editHeld) without decoding cards 2..64.
-    const manualPick = nextJournalDomainQueueCard(database, target, {
-      reopenFloor: null,
-      now: 1_700_000_000_000,
-      automatic: false,
-      steer: false
+    const baseSel = { reopenFloor: null, now: 1_700_000_000_000, steer: false }
+    expect(nextJournalDomainQueueCard(database, target, { ...baseSel, automatic: true })).toEqual({
+      kind: 'selected',
+      card: null
     })
-    expect(manualPick).toMatchObject({ kind: 'selected', editHeld: true })
+    expect(
+      nextJournalDomainQueueCard(database, target, { ...baseSel, automatic: false })
+    ).toMatchObject({ kind: 'selected', editHeld: true })
   }
 })
