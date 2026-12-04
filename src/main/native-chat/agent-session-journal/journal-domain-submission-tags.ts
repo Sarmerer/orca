@@ -1,4 +1,5 @@
 import type Database from '../../sqlite/sync-database'
+import { refuse } from '../../../shared/agent-session/failures/agent-session-wire-refusals'
 import { readAgentJournalTurn } from '../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
 import type { AgentJournalRenderItem } from '../../../shared/agent-session/journal/agent-session-journal-types'
 import { journalDomainNewestTurn } from './journal-domain-input-populations'
@@ -93,3 +94,12 @@ export function isJournalTaggedContinuationAdmissible(
   }
   return isJournalFailedTurnStillLive(db, scope, input.knownNonUsageLimitTurnItemId)
 }
+
+export const taggedContinuationConflictRefusal = () => ({
+  kind: 'refused' as const,
+  refusal: refuse(
+    'agent_session_conflict',
+    { reason: 'claimConflicted' },
+    'A queued message blocks continuation without waking the worker.'
+  )
+})

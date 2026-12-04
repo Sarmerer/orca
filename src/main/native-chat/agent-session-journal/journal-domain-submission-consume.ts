@@ -46,6 +46,8 @@ type JournalDomainQueueSelection = {
   mailJoinsTurn?: boolean
   /** Caller already verified this failed turn is not a usage limit, skipping legacy turn-row scans. */
   knownNonUsageLimitTurnItemId?: string
+  /** Skip returned cards via journal_queue_waiting when the caller checks live edit holds separately. */
+  waitingOnly?: boolean
 }
 
 export type JournalDomainQueuePick =
@@ -86,8 +88,9 @@ export function nextJournalDomainQueueCard(
           AND member.message_id=card.message_id) AS clear_member`
           : ''
       }
-      FROM journal_queue_cards AS card WHERE card.session_id=? AND card.epoch=?
-        AND card.state IN ('waiting','returned')
+      FROM journal_queue_cards AS card ${selection.waitingOnly ? 'INDEXED BY journal_queue_waiting' : ''}
+      WHERE card.session_id=? AND card.epoch=?
+        AND ${selection.waitingOnly ? "card.state='waiting'" : "card.state IN ('waiting','returned')"}
         ${after ? 'AND (card.position,card.message_id)>(?,?)' : ''}
       ORDER BY card.position,card.message_id LIMIT 64`)
       .all(

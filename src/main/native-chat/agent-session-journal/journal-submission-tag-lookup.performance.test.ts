@@ -723,6 +723,33 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       EPOCH
     )
 
+    // With 1,000 returned cards ahead of 1 waiting card, waitingOnly uses journal_queue_waiting in 1 query (never paging through returned cards).
+    for (let i = 131; i <= 1_000; i++) {
+      insertCard.run(SESSION, EPOCH, `ret-${i}`, i, 'NOT_VALID_JSON')
+    }
+    realPrepare(
+      `INSERT INTO journal_queue_cards(
+        session_id, epoch, message_id, revision, state, position, payload_json, item_owner_json
+      ) VALUES (?, ?, 'wait-tail', 1, 'waiting', 1001, ?, '{"fence":1}')`
+    ).run(SESSION, EPOCH, cardPayload)
+    preparedSql.length = 0
+    const tailPick = nextJournalDomainQueueCard(database, target, {
+      reopenFloor: null,
+      now: 1_700_000_000_000,
+      automatic: false,
+      steer: false,
+      waitingOnly: true,
+      knownNonUsageLimitTurnItemId: 'turn-failed'
+    })
+    expect(tailPick).toMatchObject({ kind: 'selected', card: { messageId: 'wait-tail' } })
+    const waitingQueries = preparedSql.filter((sql) => sql.includes('journal_queue_waiting'))
+    expect(waitingQueries).toHaveLength(1)
+    const waitingPlan = realPrepare(`EXPLAIN QUERY PLAN ${waitingQueries[0]!}`)
+      .all(1_700_000_000_000, SESSION, EPOCH)
+      .map((r) => String(r.detail))
+      .join(' | ')
+    expect(waitingPlan).toContain('USING INDEX journal_queue_waiting')
+
     // Lazy card decoding: with 64 waiting cards and an edit lease on card 1, automatic selection decodes 0 card bodies.
     realPrepare('DELETE FROM journal_queue_cards WHERE session_id=? AND epoch=?').run(
       SESSION,

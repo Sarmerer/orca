@@ -28,6 +28,8 @@ CREATE INDEX IF NOT EXISTS journal_submission_queued_card_settled
   ON journal_submission_attempts(session_id, epoch, ${SEND_QUEUED_CARD_SQL}) WHERE current=1 AND ${SETTLED_SEND_STATE_SQL};
 CREATE INDEX IF NOT EXISTS journal_queue_consumed_as
   ON journal_queue_cards(session_id, epoch, message_id, ${QUEUE_CARD_CONSUMED_AS_SQL}) WHERE ${QUEUE_CARD_CONSUMED_AS_SQL} IS NOT NULL;
+CREATE INDEX IF NOT EXISTS journal_queue_waiting
+  ON journal_queue_cards(session_id, epoch, position, message_id) WHERE state='waiting';
 CREATE INDEX IF NOT EXISTS journal_submission_answered_turn
   ON journal_submission_attempts(session_id, epoch, ${SEND_ANSWERED_TURN_SQL}) WHERE current=1;
 CREATE INDEX IF NOT EXISTS journal_submission_provider_item

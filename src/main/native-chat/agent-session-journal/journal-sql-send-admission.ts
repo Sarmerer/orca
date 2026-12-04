@@ -9,7 +9,10 @@ import { journalDomainQueueRow } from './journal-domain-queue-rows'
 import { nextJournalDomainQueueCard } from './journal-domain-submission-consume'
 import { readJournalDomainQueuePauseContext } from './journal-domain-queue-pauses'
 import { hasJournalLiveEditHold } from './journal-domain-edit-leases'
-import { isJournalTaggedContinuationAdmissible } from './journal-domain-submission-tags'
+import {
+  isJournalTaggedContinuationAdmissible,
+  taggedContinuationConflictRefusal
+} from './journal-domain-submission-tags'
 import { readJournalSqlUsageLimitCut } from './journal-sql-status-cuts'
 import { failureHoldsMail } from './queued-messages/queued-message-pause'
 import { applyJournalDomainSubmission } from './journal-domain-submission-admission'
@@ -174,6 +177,9 @@ export function applyJournalSqlSendAdmission(
         []
       ).pauses.some(failureHoldsMail)
     }
+    if (!queue && input.submissionTag !== undefined && hasJournalLiveEditHold(db, scope, savedAt)) {
+      return empty(taggedContinuationConflictRefusal())
+    }
     if (!queue && !facts.noWaitingCards) {
       const next = nextJournalDomainQueueCard(db, scope, {
         reopenFloor: facts.reopenFloor ?? null,
@@ -181,6 +187,7 @@ export function applyJournalSqlSendAdmission(
         automatic: false,
         steer: false,
         mail: facts.mail,
+        ...(input.submissionTag !== undefined ? { waitingOnly: true } : {}),
         ...(input.knownNonUsageLimitTurnItemId !== undefined
           ? { knownNonUsageLimitTurnItemId: input.knownNonUsageLimitTurnItemId }
           : {})
@@ -209,15 +216,8 @@ export function applyJournalSqlSendAdmission(
     if (working || eligibility.pending || (queue && !queueBlocksWithoutWaking)) {
       return superseded()
     }
-    if (queue || hasJournalLiveEditHold(db, scope, savedAt)) {
-      return empty({
-        kind: 'refused',
-        refusal: refuse(
-          'agent_session_conflict',
-          { reason: 'claimConflicted' },
-          'A queued message blocks continuation without waking the worker.'
-        )
-      })
+    if (queue) {
+      return empty(taggedContinuationConflictRefusal())
     }
   }
   if (queue) {

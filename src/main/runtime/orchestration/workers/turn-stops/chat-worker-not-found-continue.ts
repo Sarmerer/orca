@@ -13,7 +13,8 @@ import type { ChatRequestError } from './chat-worker-error-words'
 import {
   beginAntigravityNotFoundPreflight,
   createPreflightGuard,
-  isLiveContinueTarget
+  isLiveContinueTarget,
+  resolveRefusedContinueOutcome
 } from './chat-worker-not-found-preflight-guard'
 export { beginAntigravityNotFoundPreflight }
 import { stopReportId } from './worker-turn-stop-report'
@@ -213,41 +214,50 @@ async function attemptAutoContinue(
         const stopDbClose = db.onClose(guard.abort)
         try {
           // Single-snapshot indexed vetoes + durable tag check on the serialized lane (strictly after any in-flight Chat Stop).
-          const [acceptedBefore, live, running, pending] = await guard.race(
-            Promise.all([
-              reported === null
-                ? journal.reads
-                    .input(
-                      {
-                        kind: 'submission-with-tag',
-                        fingerprint: continueFingerprint,
-                        tag: dispatchHex
-                      },
-                      readOpts
-                    )
-                    .then((res) => res.messageId)
-                : Promise.resolve<string | null>(null),
-              journal.reads.input({ kind: 'failed-turn-live', turnItemId: request.id }, readOpts),
-              journal.reads.runningTurn(readOpts),
-              journal.reads.input({ kind: 'has-pending-submission' }, readOpts)
-            ])
+          const batch = await guard.race(
+            journal.reads.input(
+              {
+                kind: 'batch',
+                reads: [
+                  { kind: 'failed-turn-live', turnItemId: request.id },
+                  ...(reported === null
+                    ? [
+                        {
+                          kind: 'submission-with-tag' as const,
+                          fingerprint: continueFingerprint,
+                          tag: dispatchHex
+                        },
+                        { kind: 'has-pending-submission' as const }
+                      ]
+                    : [])
+                ]
+              },
+              readOpts
+            )
           )
           if (guard.signal.aborted || !isLiveChat()) {
             throw new RestartContinuationSupersededError()
           }
+          const liveRes = batch.results[0]
+          const tagRes = batch.results[1]
+          const pendingRes = batch.results[2]
+          const acceptedBefore = tagRes?.kind === 'submission-with-tag' ? tagRes.messageId : null
           if (
             acceptedBefore !== null &&
             acceptedBefore.slice(14, 46) === `${dispatchHex}${turnHex}`
           ) {
             throw new AlreadyContinuedThisTurnError()
           }
-          if (!live.answer) {
+          if (liveRes?.kind !== 'failed-turn-live' || !liveRes.answer) {
             throw new RestartContinuationSupersededError()
           }
           if (reported !== null || acceptedBefore !== null) {
             throw new ContinuationBudgetSpentError()
           }
-          if (running !== null || pending.answer) {
+          if (
+            (pendingRes?.kind === 'has-pending-submission' && pendingRes.answer) ||
+            (await guard.race(journal.reads.runningTurn(readOpts))) !== null
+          ) {
             throw new RestartContinuationSupersededError()
           }
           assertLiveDispatchAndFence()
@@ -260,21 +270,19 @@ async function attemptAutoContinue(
       }
     })
     if (!result.ok) {
-      if (result.refusal.details?.reason === 'continuationSuperseded' || !isLiveChat()) {
-        return 'superseded'
-      }
-      if (prior !== null) {
-        const live = await (
-          await host.journalReads(sessionId)
-        )
-          .input(
-            { kind: 'failed-turn-live', turnItemId: request.id },
-            { signal: input.preflightSignal }
-          )
-          .catch(() => null)
-        return !live?.answer || !isLiveChat() ? 'superseded' : 'budget-spent'
-      }
-      return 'refused'
+      return result.refusal.details?.reason === 'continuationSuperseded' || !isLiveChat()
+        ? 'superseded'
+        : resolveRefusedContinueOutcome({
+            sessionId,
+            requestId: request.id,
+            prior,
+            continueFingerprint,
+            dispatchHex,
+            turnHex,
+            preflightSignal: input.preflightSignal,
+            isLiveChat,
+            notifyNoticeRetry: () => notifyContinued('notice retry')
+          })
     }
     if ('queued' in result.value) {
       return 'superseded'

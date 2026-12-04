@@ -274,7 +274,12 @@ export function pauseNextTagLookup(h: Awaited<ReturnType<typeof createSupervised
   const { promise: gate, resolve: release } = Promise.withResolvers<void>()
   let paused = false
   h.journal.reads.input = async (operation) => {
-    if (!paused && !Array.isArray(operation) && operation.kind === 'submission-with-tag') {
+    const isTagLookup =
+      !Array.isArray(operation) &&
+      (operation.kind === 'submission-with-tag' ||
+        ('reads' in operation &&
+          operation.reads.some((read) => read.kind === 'submission-with-tag')))
+    if (!paused && isTagLookup) {
       paused = true
       markEntered()
       await gate
@@ -296,17 +301,11 @@ export function appendCompletedTurnAfterPreflight(
   const realSend = h.host.send.bind(h.host)
   h.host.send = (caller, params) => {
     onSend?.()
-    const originalBeforeRun = params.beforeRun
     return realSend(caller, {
       ...params,
       beforeRun: async (journal, signal) => {
-        await originalBeforeRun?.(journal, signal)
-        await h.appendTurn(turnId, {
-          state: 'completed',
-          outcome: 'success',
-          startedAt: NOW + 20,
-          completedAt: NOW + 21
-        })
+        await params.beforeRun?.(journal, signal)
+        await h.appendTurn(turnId, { state: 'completed', outcome: 'success' })
       }
     })
   }
