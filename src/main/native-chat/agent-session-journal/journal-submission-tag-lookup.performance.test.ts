@@ -391,7 +391,7 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     expect(preparedSql.some((sql) => sql.includes('journal_items'))).toBe(false)
     expect(preparedSql.some((sql) => sql.includes('usage_limit'))).toBe(false)
 
-    // Queue card selection with 130 returned cards runs 1 SQLite query (skips returned rows in SQL, 0 bodies fetched).
+    // Queue card selection skips returned card bodies (invalid JSON never decoded) and stops on page 1 at an edit hold.
     const insertCard = realPrepare(
       `INSERT INTO journal_queue_cards(
         session_id, epoch, message_id, revision, state, position, payload_json, item_owner_json
@@ -418,7 +418,25 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       })
     ).toEqual({ kind: 'selected', card: null })
     expect(preparedSql.some((sql) => sql.includes('journal_items'))).toBe(false)
+    // An edit hold on returned card 1 stops automatic selection on page 1 without scanning later pages.
+    realPrepare(
+      `INSERT INTO journal_edit_leases(session_id, epoch, owner_id, caller_key, edit_id, message_id, card_revision, expires_at)
+       VALUES (?, ?, 'owner-ret', 'caller-ret', 'edit-ret', 'ret-1', 1, ?)`
+    ).run(SESSION, EPOCH, 1_800_000_000_000)
+    preparedSql.length = 0
+    expect(
+      nextJournalDomainQueueCard(database, target, {
+        reopenFloor: null,
+        now: 1_700_000_000_000,
+        automatic: true,
+        steer: false
+      })
+    ).toEqual({ kind: 'selected', card: null })
     expect(preparedSql.filter((sql) => sql.includes('journal_queue_cards'))).toHaveLength(1)
+    realPrepare('DELETE FROM journal_edit_leases WHERE session_id=? AND epoch=?').run(
+      SESSION,
+      EPOCH
+    )
 
     // sent-after uses covering index journal_submission_non_refused and skips rejected rows.
     const sentAfterPlan = realPrepare(

@@ -472,32 +472,14 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
 
   it('still continues a coordinator-resumed turn after a prior-turn user stop', async () => {
     const h = await createSupervisedHarness()
-    // Prior turn was stopped by a person.
-    await h.journal.appendItem(
-      { provider: 'orca', clientMessageId: 'turn-0' },
-      {
-        kind: 'turn',
-        turnId: 'turn-0',
-        providerTurnId: 'turn-0',
-        state: 'running',
-        startedAt: NOW
-      },
-      { fence: h.fence(), turnScope: AGENT_JOURNAL_THREAD_SCOPE }
-    )
+    await h.appendTurn('turn-0', { state: 'running', startedAt: NOW })
     expect(await h.rig.stop()).toMatchObject({ ok: true })
-    await h.journal.appendItem(
-      { provider: 'orca', clientMessageId: 'turn-0' },
-      {
-        kind: 'turn',
-        turnId: 'turn-0',
-        providerTurnId: 'turn-0',
-        state: 'completed',
-        outcome: 'cancellation',
-        startedAt: NOW,
-        completedAt: NOW + 2
-      },
-      { fence: h.fence(), turnScope: AGENT_JOURNAL_THREAD_SCOPE }
-    )
+    await h.appendTurn('turn-0', {
+      state: 'completed',
+      outcome: 'cancellation',
+      startedAt: NOW,
+      completedAt: NOW + 2
+    })
     h.advanceClock(10)
 
     // Coordinator mail resumes the worker on turn-1 (non-person send), which then hits 404.
@@ -876,11 +858,28 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     const escalation = escalateChatWorkerError(failed.failure, h.deps)
     await lookup.entered
     const stopped = h.rig.stop()
-    // Stop must abort preflight and finish BEFORE the held tag read is released.
     await escalation
     expect(await stopped).toMatchObject({ ok: true })
     lookup.release()
     lookup.restore()
     expect(await h.hostContinuations()).toHaveLength(0)
+  })
+
+  it('refuses continuation atomically if a newer provider turn completes between preflight and writer commit', async () => {
+    const h = await createSupervisedHarness()
+    const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+    const realCurrentWork = h.host.currentWork.bind(h.host)
+    h.host.currentWork = async (...args) => {
+      await h.appendTurn('turn-2', {
+        state: 'completed',
+        outcome: 'success',
+        startedAt: NOW + 20,
+        completedAt: NOW + 21
+      })
+      return realCurrentWork(...args)
+    }
+    await escalateChatWorkerError(failed.failure, h.deps)
+    expect(await h.hostContinuations()).toHaveLength(0)
+    expect(h.coordinatorMail()).toHaveLength(0)
   })
 })

@@ -1,5 +1,5 @@
-import type Database from '../../sqlite/sync-database'
 import { agentJournalSubmissionKey } from '../../../shared/agent-session/journal/agent-session-journal-item-key'
+import { findJournalSubmissionWithTag } from './journal-domain-submission-tags'
 import type {
   JournalInputRead,
   JournalInputReadResult,
@@ -234,22 +234,4 @@ function latestReceiptSequence(scope: JournalSqlScope): number {
     ORDER BY receipt.cursor_sequence DESC,receipt.message_id DESC LIMIT 1`)
     .get(...scope.prefix)
   return row ? Number(scope.examined(row).cursor_sequence) : 0
-}
-
-/** Shared PK + journal_submission_head lookup for non-rejected current tagged submissions. */
-export function findJournalSubmissionWithTag(
-  db: Database.Database,
-  scope: Pick<JournalSqlScope, 'prefix'>,
-  fingerprint: string,
-  tag: string
-) {
-  return db
-    .prepare(`SELECT t.message_id
-    FROM journal_submission_tags t
-    JOIN journal_submission_attempts a INDEXED BY journal_submission_head
-      ON a.session_id=t.session_id AND a.epoch=t.epoch AND a.message_id=t.message_id
-    WHERE t.session_id=? AND t.epoch=? AND t.fingerprint=? AND t.tag=?
-      AND a.current=1 AND a.dispatch_state<>'rejected'
-    LIMIT 1`)
-    .get(...scope.prefix, fingerprint, tag)
 }

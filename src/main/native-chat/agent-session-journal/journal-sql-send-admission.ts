@@ -8,7 +8,7 @@ import { journalDomainLinkedInputs } from './journal-domain-input-populations'
 import { journalDomainQueueRow } from './journal-domain-queue-rows'
 import { nextJournalDomainQueueCard } from './journal-domain-submission-consume'
 import { readJournalDomainQueuePauseContext } from './journal-domain-queue-pauses'
-import { findJournalSubmissionWithTag } from './journal-sql-input-reads'
+import { isJournalTaggedContinuationAdmissible } from './journal-domain-submission-tags'
 import { readJournalSqlUsageLimitCut } from './journal-sql-status-cuts'
 import { failureHoldsMail } from './queued-messages/queued-message-pause'
 import { applyJournalDomainSubmission } from './journal-domain-submission-admission'
@@ -198,19 +198,18 @@ export function applyJournalSqlSendAdmission(
   }
   if (input.submissionTag !== undefined) {
     if (queue) {
-      if (queueBlocksWithoutWaking) {
-        return empty({
-          kind: 'refused',
-          refusal: refuse(
-            'agent_session_conflict',
-            { reason: 'claimConflicted' },
-            'A queued message blocks continuation without waking the worker.'
-          )
-        })
-      }
-      return superseded()
+      return queueBlocksWithoutWaking
+        ? empty({
+            kind: 'refused',
+            refusal: refuse(
+              'agent_session_conflict',
+              { reason: 'claimConflicted' },
+              'A queued message blocks continuation without waking the worker.'
+            )
+          })
+        : superseded()
     }
-    if (findJournalSubmissionWithTag(db, scope, input.payloadFingerprint, input.submissionTag)) {
+    if (!isJournalTaggedContinuationAdmissible(db, scope, input)) {
       return superseded()
     }
   }

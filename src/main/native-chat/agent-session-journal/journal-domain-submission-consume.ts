@@ -88,17 +88,12 @@ export function nextJournalDomainQueueCard(
       }
       FROM journal_queue_cards AS card WHERE card.session_id=? AND card.epoch=?
         AND card.state IN ('waiting','returned')
-        AND (card.state='waiting' OR EXISTS(SELECT 1 FROM journal_edit_leases AS lease
-          WHERE lease.session_id=card.session_id AND lease.epoch=card.epoch
-            AND lease.message_id=card.message_id AND lease.card_revision=card.revision
-            AND lease.expires_at>?))
         ${after ? 'AND (card.position,card.message_id)>(?,?)' : ''}
       ORDER BY card.position,card.message_id LIMIT 64`)
       .all(
         selection.now,
         target.sessionId,
         target.epoch,
-        selection.now,
         ...(after ? [after.position, after.messageId] : [])
       )
     if (rows.length === 0) {

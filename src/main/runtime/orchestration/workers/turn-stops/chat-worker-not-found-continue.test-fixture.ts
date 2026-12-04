@@ -221,6 +221,31 @@ export async function createSupervisedHarness(options?: {
     return mail.value.queued.messageId
   }
 
+  function appendTurn(
+    turnId: string,
+    body:
+      | { state: 'running'; startedAt?: number }
+      | {
+          state: 'completed'
+          outcome: 'success' | 'failure' | 'cancellation'
+          startedAt?: number
+          completedAt?: number
+        }
+  ) {
+    return journal.appendItem(
+      { provider: 'orca', clientMessageId: turnId },
+      {
+        kind: 'turn',
+        turnId,
+        providerTurnId: turnId,
+        ...body,
+        startedAt: body.startedAt ?? clock,
+        ...(body.state === 'completed' ? { completedAt: body.completedAt ?? clock + 1 } : {})
+      },
+      { fence: fence(), turnScope: AGENT_JOURNAL_THREAD_SCOPE }
+    )
+  }
+
   return {
     rig: current,
     host,
@@ -235,6 +260,7 @@ export async function createSupervisedHarness(options?: {
     advanceClock: (ms: number) => {
       clock += ms
     },
+    appendTurn,
     appendFailedTurnFromNotice,
     enqueueQueuedCoordinatorMail,
     coordinatorMail,
