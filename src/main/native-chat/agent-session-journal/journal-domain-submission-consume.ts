@@ -69,7 +69,7 @@ export function nextJournalDomainQueueCard(
   pauseHead?: SqliteRow
 ): JournalDomainQueuePick {
   const { steer, automatic } = selection
-  const pageLimit = selection.waitingOnly ? 1 : 64
+  const pageLimit = 64
   const selectCardSql = `SELECT card.message_id,card.revision,card.state,card.position,
       CASE WHEN card.state='waiting' THEN card.payload_json END AS payload_json,
       CASE WHEN card.state='waiting' THEN card.item_owner_json END AS item_owner_json,
@@ -92,19 +92,36 @@ export function nextJournalDomainQueueCard(
   let cachedFailure: { failedAt: number; turnItemId: string | null } | undefined
   let cachedUsageLimit: { turnItemId: string; value: boolean } | undefined
   for (;;) {
-    const waitingId =
-      selection.waitingCardIds !== undefined ? selection.waitingCardIds[waitingIndex++] : undefined
-    if (selection.waitingCardIds !== undefined && waitingId === undefined) {
-      return { kind: 'selected', card: null }
+    const batchIds =
+      selection.waitingCardIds !== undefined
+        ? selection.waitingCardIds.slice(waitingIndex, waitingIndex + pageLimit)
+        : undefined
+    if (batchIds !== undefined) {
+      if (batchIds.length === 0) {
+        return { kind: 'selected', card: null }
+      }
+      waitingIndex += batchIds.length
     }
     const rows =
-      waitingId !== undefined
+      batchIds !== undefined
         ? db
             .prepare(
               `${selectCardSql}
-      WHERE card.session_id=? AND card.epoch=? AND card.message_id=? AND card.state='waiting'`
+      WHERE card.session_id=? AND card.epoch=?
+        AND card.message_id IN (${batchIds.map(() => '?').join(',')})
+        AND card.state='waiting'`
             )
-            .all(selection.now, target.sessionId, target.epoch, waitingId)
+            .all(selection.now, target.sessionId, target.epoch, ...batchIds)
+            .sort((a, b) => {
+              const diff = Number(a.position) - Number(b.position)
+              return diff !== 0
+                ? diff
+                : String(a.message_id) < String(b.message_id)
+                  ? -1
+                  : String(a.message_id) > String(b.message_id)
+                    ? 1
+                    : 0
+            })
         : db
             .prepare(
               `${selectCardSql}
@@ -120,7 +137,7 @@ export function nextJournalDomainQueueCard(
               ...(after ? [after.position, after.messageId] : [])
             )
     if (rows.length === 0) {
-      if (waitingId !== undefined) {
+      if (batchIds !== undefined) {
         continue
       }
       return { kind: 'selected', card: null }
@@ -232,7 +249,7 @@ export function nextJournalDomainQueueCard(
         ...(sawEditHeld ? { editHeld: true } : {})
       }
     }
-    if (waitingId === undefined && rows.length < pageLimit) {
+    if (batchIds === undefined && rows.length < pageLimit) {
       return { kind: 'selected', card: null }
     }
   }

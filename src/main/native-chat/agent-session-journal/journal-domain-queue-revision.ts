@@ -8,6 +8,10 @@ export function invalidateJournalDomainQueue(
   target: Target,
   sequence?: number
 ): void {
+  // Evict any cached waiting list whenever a non-incremental write bumps queue_revision (blocks post-rollback revision reuse).
+  if (!activePriorRevisionByDb.has(db)) {
+    waitingCacheByDb.get(db)?.delete(target.sessionId)
+  }
   db.prepare(`UPDATE journal_chat_state SET queue_revision=MAX(queue_revision,COALESCE(?,last_sequence+1))
     WHERE session_id=? AND epoch=?`).run(sequence ?? null, target.sessionId, target.epoch)
 }
@@ -95,16 +99,13 @@ const INCREMENTAL_QUEUE_COMMANDS = new Set([
   'queue-steer'
 ])
 
-/** Captures the pre-command revision only for queue/edit-lease commands on warm upgraded v2 caches, evicting stale post-rollback entries. */
+/** Captures the pre-command revision strictly for the 6 incremental queue commands on warm upgraded v2 caches, evicting stale entries. */
 export function beginUpgradedWaitingCommand(
   db: Database.Database,
   sessionId: string,
   operationKind: string
 ): () => void {
-  if (
-    (!INCREMENTAL_QUEUE_COMMANDS.has(operationKind) && operationKind !== 'edit-lease') ||
-    hasJournalWaitingIndex(db)
-  ) {
+  if (!INCREMENTAL_QUEUE_COMMANDS.has(operationKind) || hasJournalWaitingIndex(db)) {
     return () => {}
   }
   const cache = waitingCacheByDb.get(db)
@@ -124,11 +125,7 @@ export function beginUpgradedWaitingCommand(
   const epoch = String(head.epoch)
   const revision = Number(head.queue_revision)
   if (cached.epoch !== epoch || cached.queueRevision !== revision) {
-    // Evict immediately so a subsequent revision bump (e.g. edit-lease) can never reuse a rolled-back revision.
     cache!.delete(sessionId)
-    return () => {}
-  }
-  if (operationKind === 'edit-lease') {
     return () => {}
   }
   activePriorRevisionByDb.set(db, { sessionId, epoch, revision })

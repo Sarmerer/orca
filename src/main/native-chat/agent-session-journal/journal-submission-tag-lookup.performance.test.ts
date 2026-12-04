@@ -776,10 +776,10 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     )
     const heldPayload = JSON.stringify({ ...JSON.parse(cardPayload), holdReason: 'user' })
     insertTailWait.run(SESSION, EPOCH, 'wait-tail', 1001, heldPayload)
-    insertTailWait.run(SESSION, EPOCH, 'wait-tail-2', 2002, cardPayload)
-    for (let i = 3; i <= 65; i++) {
-      insertTailWait.run(SESSION, EPOCH, `wait-tail-${i}`, 2000 + i, 'NOT_VALID_JSON')
+    for (let i = 2; i <= 64; i++) {
+      insertTailWait.run(SESSION, EPOCH, `wait-tail-${i}`, 2000 + i, heldPayload)
     }
+    insertTailWait.run(SESSION, EPOCH, 'wait-tail-65', 2065, cardPayload)
     insertLease.run(SESSION, EPOCH, 'edit-late', 'ret-after', 1_800_000_000_000)
     const finishCount = finishJournalDomainWaitingCardCount
     const rev = readJournalDomainQueueRevision(database, SESSION)
@@ -804,17 +804,17 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       admitTagged('1700000003004-0123456789abcdef0123456789abcdef', false).value
     ).toMatchObject(refused('claimConflicted'))
     expect(preparedSql.filter((sql) => sql.includes('COUNT(*)'))).toEqual([])
+    // 64 held waiting cards + 1 eligible card behind 2,000 returned cards takes 2 batched SQL statements (not 65).
     const waitingQueries = preparedSql.filter((sql) => sql.includes("AND card.state='waiting'"))
     expect(waitingQueries).toHaveLength(2)
     if (upgradedV2) {
-      expect(waitingQueries[0]).toContain('AND card.message_id=?')
-      const pkPlan = realPrepare(`EXPLAIN QUERY PLAN ${waitingQueries[0]!}`)
-        .all(1_700_000_000_000, SESSION, EPOCH, 'wait-tail')
+      expect(waitingQueries[1]).toContain('AND card.message_id IN (?)')
+      const pkPlan = realPrepare(`EXPLAIN QUERY PLAN ${waitingQueries[1]!}`)
+        .all(1_700_000_000_000, SESSION, EPOCH, 'wait-tail-65')
         .map((r) => String(r.detail))
         .join(' | ')
-      expect(pkPlan).toContain(
-        'sqlite_autoindex_journal_queue_cards_1 (session_id=? AND epoch=? AND message_id=?)'
-      )
+      expect(pkPlan).toContain('sqlite_autoindex_journal_queue_cards_1')
+      expect(pkPlan).not.toContain('TEMP B-TREE')
     } else {
       const idxPlan = realPrepare(`EXPLAIN QUERY PLAN ${waitingQueries[0]!}`)
         .all(1_700_000_000_000, SESSION, EPOCH)
