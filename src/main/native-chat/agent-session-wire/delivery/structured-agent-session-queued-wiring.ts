@@ -48,8 +48,6 @@ export function wireStructuredAgentSessionQueuedMessages(
       (await providerRelayRunLiveness(record)) !== 'gone'
     )
   }
-  // Chats owing an open dispatch while cards wait: its settling writes no chat event to wake them.
-  const picksWaitingOnWork = new Set<string>()
   const drain = new StructuredAgentSessionQueuedMessageDrain({
     sessions,
     assertQueuedMessageAllowed: (sessionId, messageId) =>
@@ -74,12 +72,6 @@ export function wireStructuredAgentSessionQueuedMessages(
         record &&
         session &&
         (await sessionOwesWorkForProviderSwitch(ctx, sessionId, session))
-      const conversation = picksWait ? ctx.deps.store.getConversation(sessionId) : null
-      if (conversation && ctx.deps.hasOpenDispatch?.(conversation) === true) {
-        picksWaitingOnWork.add(sessionId)
-      } else {
-        picksWaitingOnWork.delete(sessionId)
-      }
       return {
         authority: captureHostStructuredAgentSessionWork(
           { store: ctx.deps.store, sessions },
@@ -159,15 +151,6 @@ export function wireStructuredAgentSessionQueuedMessages(
   return {
     drain,
     refresh,
-    wakePicksWaitingOnWork: () => {
-      for (const sessionId of picksWaitingOnWork) {
-        if (sessions.get(sessionId)?.journal?.queuedMessages.waitingCount()) {
-          drain.schedule(sessionId)
-        } else {
-          picksWaitingOnWork.delete(sessionId)
-        }
-      }
-    },
     onOpened: (sessionId: string) => {
       const journal = sessions.get(sessionId)?.journal
       if (journal) {
