@@ -102,6 +102,8 @@ export abstract class OrcaRuntimeWithBots extends OrcaRuntimeWithLinearCommands 
         .catch(() => undefined)
       this.lookAround.forget(botId)
       this.unsettledBotSessions.forget(botId)
+      // Inside the delete's queue, so no reconcile for the bot runs after it.
+      this.botItems.reads.botDeleted(botId)
       void this.botWork.forgetBot(botId)
       this.bots.memory.removed(botId)
       void this.bots.slackIcons.forget(botId).catch(() => undefined)
@@ -202,7 +204,7 @@ export abstract class OrcaRuntimeWithBots extends OrcaRuntimeWithLinearCommands 
     // Closed items also go to each bot's memory/journal/.
     notify: (scope) => this.botJournal(scope),
     sendMail: (mail) => this.botSessions.sendItemMail(mail),
-    updateBot: (botId, edit) => this.bots.update(botId, edit)
+    updateBot: (botId, edit, options) => this.bots.update(botId, edit, options)
   })
 
   protected override structuredMailReportItem = botItemOfReport(this.botItems)
