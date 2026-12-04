@@ -1,5 +1,5 @@
 import type { Dirent } from 'node:fs'
-import { lstat, opendir, readdir, rmdir } from 'node:fs/promises'
+import { lstat, readdir, rmdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { isDefinitiveAbsence } from '../../../shared/errors/definitive-filesystem-absence'
 import {
@@ -8,6 +8,7 @@ import {
   throwIfSignalAborted
 } from '../../../shared/concurrency/abort-signal-reason'
 import { removeTree } from '../../../shared/file-write/windows-transient-lock-removal'
+import { openDirectory } from '../../../shared/open-directory'
 import { scanWorkspaceSpaceEntryTree } from '../../../shared/workspace-disk-space/workspace-space-entry-traversal'
 import { MERGE_PENDING_SUFFIX, removeDirectoryLink } from '../../filesystem/merged-directory-link'
 import { CLAUDE_PROFILE_HISTORY_DIRS } from './setup/claude-profile-history'
@@ -91,7 +92,7 @@ async function measureEntry(path: string, signal?: AbortSignal): Promise<number>
         ? { kind: 'directory', sizeBytes: 0 }
         : { kind: 'file', sizeBytes: stats.size }
     },
-    readDirectory: (directory) => opendir(directory),
+    readDirectory: openDirectory,
     checkCancelled: () => throwIfSignalAborted(signal),
     createCancellationError: () => (signal ? abortSignalReason(signal) : new Error('Cancelled')),
     isCancellationError: (error) => isAbortSignalReason(signal, error)

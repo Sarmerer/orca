@@ -122,13 +122,20 @@ describe('agent MCP config discovery and move', () => {
   })
 
   it('moves a server: removes exactly its entries, keeps formatting, and backs each file up', async () => {
-    const profile = (id: string, auth: string) =>
+    const claudeProfileConfig = (auth: string) =>
+      `{\n  "mcpServers": {\n    "github": { "type": "http", "url": "${GITHUB}"${auth} },\n    "own": { "command": "own" }\n  }\n}\n`
+    const profile = (id: string, auth: string) => {
+      const directory = `orca-data/claude-profiles/${id}`
       write(
-        `orca-data/claude-profiles/${id}/home/.claude.json`,
-        `{\n  "mcpServers": {\n    "github": { "type": "http", "url": "${GITHUB}"${auth} },\n    "own": { "command": "own" }\n  }\n}\n`
+        `${directory}/profile.json`,
+        JSON.stringify({ version: 1, accountId: id, runtime: 'host' })
       )
+      write(`${directory}/home/.claude.json`, claudeProfileConfig(auth))
+    }
     profile('same', '')
     profile('edited', ', "headers": { "Authorization": "Bearer mine" }')
+    const retainedConfig = 'orca-data/claude-profiles/retained/home/.claude.json'
+    write(retainedConfig, claudeProfileConfig(''))
     // Orca never launches Gemini CLI with its list, so Gemini keeps its copy.
     const gemini = `{ "mcpServers": { "github": { "httpUrl": "${GITHUB}" } } }`
     write('.gemini/settings.json', gemini)
@@ -193,6 +200,7 @@ describe('agent MCP config discovery and move', () => {
     expect(read('.gemini/settings.json')).toBe(gemini)
     expect(read('orca-data/claude-profiles/same/home/.claude.json')).not.toContain('github')
     expect(read('orca-data/claude-profiles/edited/home/.claude.json')).toContain('github')
+    expect(read(retainedConfig)).toBe(claudeProfileConfig(''))
   })
 
   it('keeps an agent’s copy when Orca stops reaching that agent while Move adds the server', async () => {
