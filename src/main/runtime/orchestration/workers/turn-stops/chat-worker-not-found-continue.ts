@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
 import { NATIVE_CHAT_USAGE_LIMIT_CONTINUE_MESSAGE } from '../../../../../shared/native-chat/transcript/continuation/native-chat-usage-limit-cut'
-import { readAgentJournalTurn } from '../../../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
 import {
   agentSessionSendBodyFingerprint,
   structuredAgentSessionMessageSendMutation
@@ -213,8 +212,8 @@ async function attemptAutoContinue(
         const stopDispatch = db.onDispatchChange(dispatchId, guard.check)
         const stopDbClose = db.onClose(guard.abort)
         try {
-          // Run indexed vetoes + durable tag check inside the serialized lane (strictly after any in-flight Chat Stop).
-          const [acceptedBefore, stopped, failedTurn, newest, running, pending] = await guard.race(
+          // Single-snapshot indexed vetoes + durable tag check on the serialized lane (strictly after any in-flight Chat Stop).
+          const [acceptedBefore, live, running, pending] = await guard.race(
             Promise.all([
               reported === null
                 ? journal.reads
@@ -228,9 +227,7 @@ async function attemptAutoContinue(
                     )
                     .then((res) => res.messageId)
                 : Promise.resolve<string | null>(null),
-              journal.reads.input({ kind: 'user-stop-unresumed' }, readOpts),
-              journal.reads.item(request.id, readOpts),
-              journal.reads.newestTurn(readOpts),
+              journal.reads.input({ kind: 'failed-turn-live', turnItemId: request.id }, readOpts),
               journal.reads.runningTurn(readOpts),
               journal.reads.input({ kind: 'has-pending-submission' }, readOpts)
             ])
@@ -244,19 +241,7 @@ async function attemptAutoContinue(
           ) {
             throw new AlreadyContinuedThisTurnError()
           }
-          const turn = failedTurn ? readAgentJournalTurn(failedTurn.body) : null
-          if (
-            stopped.answer ||
-            !failedTurn ||
-            turn?.state !== 'completed' ||
-            turn.outcome !== 'failure' ||
-            newest?.turnId !== turn.turnId ||
-            (
-              await guard.race(
-                journal.reads.input({ kind: 'sent-after', sequence: failedTurn.sequence }, readOpts)
-              )
-            ).answer
-          ) {
+          if (!live.answer) {
             throw new RestartContinuationSupersededError()
           }
           if (reported !== null || acceptedBefore !== null) {
@@ -279,12 +264,15 @@ async function attemptAutoContinue(
         return 'superseded'
       }
       if (prior !== null) {
-        const stopped = await (
+        const live = await (
           await host.journalReads(sessionId)
         )
-          .input({ kind: 'user-stop-unresumed' }, { signal: input.preflightSignal })
+          .input(
+            { kind: 'failed-turn-live', turnItemId: request.id },
+            { signal: input.preflightSignal }
+          )
           .catch(() => null)
-        return stopped?.answer || !isLiveChat() ? 'superseded' : 'budget-spent'
+        return !live?.answer || !isLiveChat() ? 'superseded' : 'budget-spent'
       }
       return 'refused'
     }

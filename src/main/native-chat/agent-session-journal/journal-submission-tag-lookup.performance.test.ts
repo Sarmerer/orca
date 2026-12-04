@@ -1,3 +1,4 @@
+// Perf contract guarding PR #53787: journal_submission_tags PRIMARY KEY lookup and bounded continuation admission.
 import { afterEach, expect, it } from 'vitest'
 import Database from '../../sqlite/sync-database'
 import { createAgentSessionRecordTablesSql } from './database/journal-database-schema'
@@ -67,31 +68,29 @@ it('uses journal_submission_tags PRIMARY KEY and keeps submission-with-tag O(log
     migrateJournalDomainSchema(database)
     seedSameFingerprintSubmissions(database, count, 0, { tagRows: true })
 
-    const plan = database
-      .prepare(
-        `EXPLAIN QUERY PLAN
-         SELECT t.message_id
-         FROM journal_submission_tags t
-         JOIN journal_submission_attempts a INDEXED BY journal_submission_head
-           ON a.session_id=t.session_id AND a.epoch=t.epoch AND a.message_id=t.message_id
-         WHERE t.session_id=? AND t.epoch=? AND t.fingerprint=? AND t.tag=?
-           AND a.current=1 AND a.dispatch_state<>'rejected'
-         LIMIT 1`
-      )
-      .all(SESSION, EPOCH, FINGERPRINT, 'ffffffffffffffff')
-      .map((row) => String(row.detail ?? ''))
-      .join('\n')
-    expect(plan).toContain('USING PRIMARY KEY')
-    expect(plan).toContain('USING INDEX journal_submission_head')
-
+    const capturedSql: string[] = []
+    const realPrepare = database.prepare.bind(database)
+    database.prepare = (...args) => {
+      capturedSql.push(args[0])
+      return realPrepare(...args)
+    }
     const missScope = new JournalSqlScope(database, SESSION, EPOCH)
     const miss = readJournalSqlInput(missScope, {
       kind: 'submission-with-tag',
       fingerprint: FINGERPRINT,
       tag: 'ffffffffffffffff'
     })
+    database.prepare = realPrepare
     expect(miss).toEqual({ kind: 'submission-with-tag', messageId: null })
     expect(missScope.work.rows).toBe(0)
+    expect(capturedSql).toHaveLength(1)
+    const plan = database
+      .prepare(`EXPLAIN QUERY PLAN ${capturedSql[0]!}`)
+      .all(SESSION, EPOCH, FINGERPRINT, 'ffffffffffffffff')
+      .map((row) => String(row.detail ?? ''))
+      .join('\n')
+    expect(plan).toContain('USING PRIMARY KEY')
+    expect(plan).toContain('USING INDEX journal_submission_head')
 
     const targetTag = (count - 1).toString(16).padStart(16, '0')
     const hitScope = new JournalSqlScope(database, SESSION, EPOCH)

@@ -18,6 +18,7 @@ export type JournalInputSingleRead =
   | { kind: 'pending-submissions' }
   | { kind: 'has-pending-submission' }
   | { kind: 'user-stop-unresumed' }
+  | { kind: 'failed-turn-live'; turnItemId: string }
   | { kind: 'accepted-submissions' }
   | { kind: 'capture-keys'; present: readonly string[] }
   | { kind: 'unsettled-submissions' }
@@ -82,6 +83,7 @@ export type JournalInputSingleReadResult =
         | 'signed-out-at'
         | 'has-pending-submission'
         | 'user-stop-unresumed'
+        | 'failed-turn-live'
       answer: boolean
     }
   | { kind: 'submission-with-tag'; messageId: string | null }
@@ -233,6 +235,8 @@ function answerSingle(
       return { kind: operation.kind, answer: false }
     }
     case 'user-stop-unresumed':
+      return { kind: operation.kind, answer: false }
+    case 'failed-turn-live':
       return { kind: operation.kind, answer: false }
     case 'newest-turn':
       return {

@@ -660,16 +660,19 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     const h = await createSupervisedHarness()
     const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
     const lookup = pauseNextTagLookup(h)
-    const escalation = escalateChatWorkerError(failed.failure, h.deps)
-    await lookup.entered
-    const followUp = h.rig.send('follow-up-during-held-tag-read')
-    expect(h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime').disposition).toBe('context_only')
-    // Follow-up send must complete BEFORE the held tag read is released.
-    await escalation
-    expect((await followUp.result).ok).toBe(true)
-    await h.rig.settleAccepted(followUp.id, 'done')
-    lookup.release()
-    lookup.restore()
+    try {
+      const escalation = escalateChatWorkerError(failed.failure, h.deps)
+      await lookup.entered
+      const followUp = h.rig.send('follow-up-during-held-tag-read')
+      expect(h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime').disposition).toBe('context_only')
+      // Follow-up send must complete BEFORE the held tag read is released.
+      await escalation
+      expect((await followUp.result).ok).toBe(true)
+      await h.rig.settleAccepted(followUp.id, 'done')
+    } finally {
+      lookup.release()
+      lookup.restore()
+    }
     expect(await h.hostContinuations()).toHaveLength(0)
   })
 
@@ -884,12 +887,7 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     const t1 = await h2.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
     await escalateChatWorkerError(t1.failure, h2.deps)
     const t2 = await h2.appendFailedTurnFromNotice('turn-2', ANTIGRAVITY_NOT_FOUND_WARNING)
-    await h2.appendTurn('turn-3', {
-      state: 'completed',
-      outcome: 'success',
-      startedAt: NOW + 20,
-      completedAt: NOW + 21
-    })
+    await h2.appendTurn('turn-3', { state: 'completed', outcome: 'success' })
     await escalateChatWorkerError(t2.failure, h2.deps)
     expect(h2.coordinatorMail().map((m) => m.type)).toEqual(['status'])
   })

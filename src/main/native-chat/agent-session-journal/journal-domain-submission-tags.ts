@@ -46,6 +46,32 @@ export function hasJournalUnresumedUserStop(
   return userStop !== null && !hasJournalSubmissionSentAfter(db, scope, userStop.sequence)
 }
 
+/** Single-snapshot check: verifies the failed turn is still newest, unsuperseded by later sends, and not user-stopped. */
+export function isJournalFailedTurnStillLive(
+  db: Database.Database,
+  scope: JournalSqlScope,
+  turnItemId: string
+): boolean {
+  const row = db
+    .prepare(
+      `SELECT sequence, payload_json FROM journal_items WHERE session_id=? AND epoch=? AND item_id=?`
+    )
+    .get(...scope.prefix, turnItemId)
+  if (!row) {
+    return false
+  }
+  const turn = readAgentJournalTurn(scope.decode<AgentJournalRenderItem>(row.payload_json).body)
+  if (
+    turn?.state !== 'completed' ||
+    turn.outcome !== 'failure' ||
+    journalDomainNewestTurn(scope)?.turnId !== turn.turnId ||
+    hasJournalSubmissionSentAfter(db, scope, Number(row.sequence))
+  ) {
+    return false
+  }
+  return !hasJournalUnresumedUserStop(db, scope)
+}
+
 /** Atomic writer-side check: verifies tag unused and target failed turn is still newest, unsuperseded, and not user-stopped. */
 export function isJournalTaggedContinuationAdmissible(
   db: Database.Database,
@@ -65,22 +91,5 @@ export function isJournalTaggedContinuationAdmissible(
   if (input.knownNonUsageLimitTurnItemId === undefined) {
     return true
   }
-  const row = db
-    .prepare(
-      `SELECT sequence, payload_json FROM journal_items WHERE session_id=? AND epoch=? AND item_id=?`
-    )
-    .get(...scope.prefix, input.knownNonUsageLimitTurnItemId)
-  if (!row) {
-    return false
-  }
-  const turn = readAgentJournalTurn(scope.decode<AgentJournalRenderItem>(row.payload_json).body)
-  if (
-    turn?.state !== 'completed' ||
-    turn.outcome !== 'failure' ||
-    journalDomainNewestTurn(scope)?.turnId !== turn.turnId ||
-    hasJournalSubmissionSentAfter(db, scope, Number(row.sequence))
-  ) {
-    return false
-  }
-  return !hasJournalUnresumedUserStop(db, scope)
+  return isJournalFailedTurnStillLive(db, scope, input.knownNonUsageLimitTurnItemId)
 }

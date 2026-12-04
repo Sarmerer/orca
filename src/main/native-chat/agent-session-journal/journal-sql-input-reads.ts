@@ -1,7 +1,8 @@
 import { agentJournalSubmissionKey } from '../../../shared/agent-session/journal/agent-session-journal-item-key'
 import {
   findJournalSubmissionWithTag,
-  hasJournalUnresumedUserStop
+  hasJournalUnresumedUserStop,
+  isJournalFailedTurnStillLive
 } from './journal-domain-submission-tags'
 import type {
   JournalInputRead,
@@ -80,6 +81,11 @@ function readInput(
     }
     case 'user-stop-unresumed':
       return { kind: operation.kind, answer: hasJournalUnresumedUserStop(scope.db, scope) }
+    case 'failed-turn-live':
+      return {
+        kind: operation.kind,
+        answer: isJournalFailedTurnStillLive(scope.db, scope, operation.turnItemId)
+      }
     case 'unsettled-submissions':
       return { kind: operation.kind, submissions: [...journalDomainUnsettledInputs(scope)] }
     case 'recoverable-submissions':
