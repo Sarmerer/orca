@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { formatOrcaSessionAddress } from '../../../../../shared/agent-session/identity/orca-session-address'
 import { AGENT_JOURNAL_THREAD_SCOPE } from '../../../../../shared/agent-session/journal/agent-session-journal-types'
 import {
   agentJournalItemKey,
@@ -11,7 +10,6 @@ import { eventually } from '../../../../native-chat/agent-session-wire/host/test
 import { escalateChatWorkerError } from './chat-worker-error-escalation'
 import { ANTIGRAVITY_NOT_FOUND_WARNING } from './chat-worker-not-found-continue'
 import {
-  COORDINATOR,
   WORKER,
   createSupervisedHarness,
   disposeSupervisedHarnesses,
@@ -438,37 +436,7 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
 
   it('withdraws auto-continue if unpaused coordinator mail is already queued ahead of it', async () => {
     const h = await createSupervisedHarness()
-    const currentFence = h.fence()
-    await h.journal.appendItem(
-      { provider: 'orca', clientMessageId: 'turn-1' },
-      {
-        kind: 'turn',
-        turnId: 'turn-1',
-        providerTurnId: 'turn-1',
-        state: 'running',
-        startedAt: NOW
-      },
-      { fence: currentFence, turnScope: AGENT_JOURNAL_THREAD_SCOPE }
-    )
-    const mail = await h.rig.send('coordinator guidance', 'queue-if-active', {
-      internal: true,
-      from: {
-        kind: 'agent',
-        senders: [],
-        orchestration: {
-          message: 'mail-notice',
-          mailbox: `dispatch:${h.dispatch!.id}`,
-          dispatchId: h.dispatch!.id,
-          messages: [
-            { messageId: 'm1', runId: h.run.id, from: formatOrcaSessionAddress(COORDINATOR) }
-          ]
-        }
-      }
-    }).result
-    if (!mail.ok || !('queued' in mail.value)) {
-      throw new Error('Expected coordinator mail to queue while turn-1 is running')
-    }
-    const mailCardId = mail.value.queued.messageId
+    const mailCardId = await h.enqueueQueuedCoordinatorMail('coordinator guidance')
     let deleteCalls = 0
     const realDelete = h.host.queuedMessageDelete.bind(h.host)
     h.host.queuedMessageDelete = (...args) => {
@@ -715,7 +683,7 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     // Invalidate the status projection cache right before currentWork runs so readWorkSql hits journal.reads.work.
     h.journal.reads.input = async (operation) => {
       const answer = await realInput(operation)
-      if (!Array.isArray(operation) && operation.kind === 'submission-with-tag') {
+      if (!Array.isArray(operation) && operation.kind === 'sent-after') {
         await h.journal.appendItem(
           { provider: 'orca', clientMessageId: 'cache-bust-before-work' },
           { kind: 'status', tone: 'info', text: 'bust' },
@@ -770,7 +738,7 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     let workReads = 0
     h.journal.reads.input = async (operation) => {
       const answer = await realInput(operation)
-      if (!Array.isArray(operation) && operation.kind === 'submission-with-tag') {
+      if (!Array.isArray(operation) && operation.kind === 'sent-after') {
         await h.journal.appendItem(
           { provider: 'orca', clientMessageId: 'cache-bust-live-churn' },
           { kind: 'status', tone: 'info', text: 'bust' },
@@ -812,6 +780,66 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     const followUp = h.rig.send('follow-up-during-held-tag-read')
     expect(h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime').disposition).toBe('context_only')
     // Follow-up send must complete BEFORE the held tag read is released.
+    await escalation
+    expect((await followUp.result).ok).toBe(true)
+    await h.rig.settleAccepted(followUp.id, 'done')
+    lookup.release()
+    lookup.restore()
+    expect(await h.hostContinuations()).toHaveLength(0)
+  })
+
+  it('skips host.currentWork when a pending submission already vetoes continuation', async () => {
+    const h = await createSupervisedHarness()
+    const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+    const pending = h.rig.send('already-sending')
+    expect(await pending.result).toMatchObject({ ok: true })
+    const realCurrentWork = h.host.currentWork.bind(h.host)
+    let workCalls = 0
+    h.host.currentWork = (...args) => {
+      workCalls += 1
+      return realCurrentWork(...args)
+    }
+    try {
+      await escalateChatWorkerError(failed.failure, h.deps)
+    } finally {
+      h.host.currentWork = realCurrentWork
+      await h.rig.settleAccepted(pending.id, 'done')
+    }
+    expect(workCalls).toBe(0)
+    expect(await h.hostContinuations()).toHaveLength(0)
+  })
+
+  it('rechecks dispatch liveness before retrying admission after a needs-custody answer', async () => {
+    let stopDispatch: (() => void) | undefined
+    let custodyChecks = 0
+    const h = await createSupervisedHarness({
+      queuedAgentMessageOwed: () => {
+        if (stopDispatch) {
+          custodyChecks += 1
+          stopDispatch()
+        }
+        return 'unavailable'
+      }
+    })
+    await h.enqueueQueuedCoordinatorMail('coordinator mail')
+    const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+    stopDispatch = () => {
+      h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime')
+    }
+    await escalateChatWorkerError(failed.failure, h.deps)
+    expect(custodyChecks).toBe(1)
+    expect(await h.hostContinuations()).toHaveLength(0)
+    expect(h.coordinatorMail()).toHaveLength(0)
+  })
+
+  it('aborts in-flight preflight immediately and releases serialization when orchestration DB closes', async () => {
+    const h = await createSupervisedHarness()
+    const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+    const lookup = pauseNextTagLookup(h)
+    const escalation = escalateChatWorkerError(failed.failure, h.deps)
+    await lookup.entered
+    const followUp = h.rig.send('follow-up-during-db-close')
+    h.db.close()
     await escalation
     expect((await followUp.result).ok).toBe(true)
     await h.rig.settleAccepted(followUp.id, 'done')

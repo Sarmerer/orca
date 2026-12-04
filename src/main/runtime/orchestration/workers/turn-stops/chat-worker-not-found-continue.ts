@@ -104,7 +104,7 @@ function createPreflightGuard(isLive: () => boolean) {
       reject(reason)
     }
   }
-  const check = () => (!isLive() ? abort() : undefined)
+  const check = () => (controller.signal.aborted || isLive() ? undefined : abort())
   const race = <T>(pending: Promise<T>): Promise<T> => {
     pending.catch(() => {})
     check()
@@ -195,8 +195,11 @@ async function attemptAutoContinue(
     }
   }
   // Our own continuation turns the worker Working before send() resolves, so notice checks stay on dispatchOpen.
-  const notifyContinued = (): boolean =>
-    isDispatchOpen() && (recordContinued() || (isDispatchOpen() && recordContinued()))
+  const notifyContinued = (label: string) => {
+    if (isDispatchOpen() && !(recordContinued() || (isDispatchOpen() && recordContinued()))) {
+      console.warn(`[orchestration] antigravity worker auto-continue ${label} failed`, dispatchId)
+    }
+  }
   try {
     const result = await host.send(AUTO_CONTINUE_CALLER, {
       ...mutation,
@@ -219,6 +222,7 @@ async function attemptAutoContinue(
         const readOpts = { signal: guard.signal }
         const stopObserving = host.observeJournalPublications(sessionId, guard.check)
         const stopDispatch = db.onDispatchChange(dispatchId, guard.check)
+        const stopDbClose = db.onClose(guard.abort)
         try {
           // Durable journal check: survives report-write failures or crashes after send admission.
           const { messageId: acceptedBefore } = await guard.race(
@@ -235,13 +239,9 @@ async function attemptAutoContinue(
               ? new AlreadyContinuedThisTurnError()
               : new ContinuationBudgetSpentError()
           }
-          const [work, failedTurn, newest, running, pending, userStop] = await guard.race(
+          // Run cheap indexed vetoes before currentWork so a pending/active/stopped chat pays zero work hydration.
+          const [failedTurn, newest, running, pending, userStop] = await guard.race(
             Promise.all([
-              host.currentWork(sessionId, {
-                signal: guard.signal,
-                shouldRetry: () => (guard.check(), !guard.signal.aborted),
-                maxAttempts: 2
-              }),
               journal.reads.item(request.id, readOpts),
               journal.reads.newestTurn(readOpts),
               journal.reads.runningTurn(readOpts),
@@ -252,37 +252,46 @@ async function attemptAutoContinue(
           if (guard.signal.aborted) {
             throw new RestartContinuationSupersededError()
           }
-          // Bounded cursor-churn miss on a still-live dispatch escalates normally instead of silently dropping the failure.
-          if (!work) {
-            assertLiveDispatchAndFence()
-            throw new FenceChangedError()
-          }
           const turn = failedTurn ? readAgentJournalTurn(failedTurn.body) : null
-          const superseded =
-            work.working() ||
-            work.owesAnySend() ||
-            work.hasActionablePrompt() ||
+          if (
             !failedTurn ||
             turn?.state !== 'completed' ||
             turn.outcome !== 'failure' ||
             newest?.turnId !== turn.turnId ||
             running !== null ||
-            pending.answer
-          if (
-            superseded ||
-            (userStop !== null && !(await guard.race(sentSinceStop(journal, userStop, readOpts))))
+            pending.answer ||
+            (userStop !== null &&
+              !(await guard.race(sentSinceStop(journal, userStop, readOpts)))) ||
+            (
+              await guard.race(
+                journal.reads.input({ kind: 'sent-after', sequence: failedTurn.sequence }, readOpts)
+              )
+            ).answer
           ) {
             throw new RestartContinuationSupersededError()
           }
-          const { answer: sentAfter } = await guard.race(
-            journal.reads.input({ kind: 'sent-after', sequence: failedTurn.sequence }, readOpts)
+          const work = await guard.race(
+            host.currentWork(sessionId, {
+              signal: guard.signal,
+              shouldRetry: () => (guard.check(), !guard.signal.aborted),
+              maxAttempts: 2
+            })
           )
-          if (sentAfter) {
+          if (guard.signal.aborted) {
+            throw new RestartContinuationSupersededError()
+          }
+          // Bounded cursor-churn miss on a still-live dispatch escalates normally instead of silently dropping the failure.
+          if (!work) {
+            assertLiveDispatchAndFence()
+            throw new FenceChangedError()
+          }
+          if (work.working() || work.owesAnySend() || work.hasActionablePrompt()) {
             throw new RestartContinuationSupersededError()
           }
           assertLiveDispatchAndFence()
         } finally {
           guard.abort()
+          stopDbClose()
           stopObserving()
           stopDispatch()
         }
@@ -294,18 +303,11 @@ async function attemptAutoContinue(
     if ('queued' in result.value) {
       return 'superseded'
     }
-    if (isDispatchOpen() && !notifyContinued()) {
-      console.warn('[orchestration] antigravity worker auto-continue notice failed', dispatchId)
-    }
+    notifyContinued('notice')
     return 'continued'
   } catch (error) {
     if (error instanceof AlreadyContinuedThisTurnError) {
-      if (isDispatchOpen() && !notifyContinued()) {
-        console.warn(
-          '[orchestration] antigravity worker auto-continue notice retry failed',
-          dispatchId
-        )
-      }
+      notifyContinued('notice retry')
       return 'already-continued-this-turn'
     }
     if (error instanceof ContinuationBudgetSpentError) {

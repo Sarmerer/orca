@@ -2,6 +2,8 @@ import { afterEach, expect, it } from 'vitest'
 import Database from '../../sqlite/sync-database'
 import { migrateJournalDomainSchema } from './database/journal-domain-migrations'
 import { JOURNAL_DOMAIN_SCHEMA_001 } from './database/journal-domain-schema-001'
+import { deleteJournalDomainChatRowsPage } from './journal-domain-import-discard'
+import { pruneJournalDomainRetiredPage } from './journal-domain-maintenance'
 import { readJournalDomainUserStopInForce } from './journal-domain-queue-reads'
 import { nextJournalDomainQueueCard } from './journal-domain-submission-consume'
 import { readJournalSqlInput } from './journal-sql-input-reads'
@@ -64,14 +66,20 @@ it('uses journal_submission_tags PRIMARY KEY and keeps submission-with-tag O(log
     const plan = database
       .prepare(
         `EXPLAIN QUERY PLAN
-         SELECT message_id FROM journal_submission_tags
-         WHERE session_id=? AND epoch=? AND fingerprint=? AND tag=?
+         SELECT t.message_id
+         FROM journal_submission_tags t
+         JOIN journal_submission_attempts a INDEXED BY journal_submission_head
+           ON a.session_id=t.session_id AND a.epoch=t.epoch AND a.message_id=t.message_id
+         WHERE t.session_id=? AND t.epoch=? AND t.fingerprint=? AND t.tag=?
+           AND a.current=1 AND a.dispatch_state<>'rejected'
+         ORDER BY t.message_id ASC
          LIMIT 1`
       )
       .all(SESSION, EPOCH, FINGERPRINT, 'ffffffffffffffff')
       .map((row) => String(row.detail ?? ''))
       .join('\n')
     expect(plan).toContain('USING PRIMARY KEY')
+    expect(plan).toContain('USING INDEX journal_submission_head')
 
     const missScope = new JournalSqlScope(database, SESSION, EPOCH)
     const miss = readJournalSqlInput(missScope, {
@@ -95,7 +103,7 @@ it('uses journal_submission_tags PRIMARY KEY and keeps submission-with-tag O(log
     })
     expect(hitScope.work.rows).toBe(1)
 
-    // Rejecting the submission removes its tag entry via the retirement trigger.
+    // Rejecting or retiring the submission excludes it via the journal_submission_head join with zero triggers.
     const hitMessageId = hit.kind === 'submission-with-tag' ? hit.messageId : null
     expect(hitMessageId).toEqual(expect.any(String))
     database
@@ -158,24 +166,30 @@ it('does not scan pre-upgrade history on startup and keeps post-upgrade submissi
   }
 })
 
-it('writes zero tag rows for ordinary client sends and coordinator mail, and avoids JSON work in triggers', () => {
+it('installs zero triggers on journal_submission_attempts, avoids probes on untagged retirement/delete, and prunes tags by epoch/chat', () => {
   const database = new Database(':memory:')
   db = database
   migrateJournalDomainSchema(database)
 
-  // Cleanup triggers must never call JSON functions on ordinary sends or settlements, and no INSERT trigger exists.
+  // No triggers on journal_submission_attempts: ordinary sends, mail, retirements, and deletes never probe journal_submission_tags.
   const triggerSqls = database
     .prepare(
-      "SELECT name, sql FROM sqlite_schema WHERE type='trigger' AND name LIKE 'journal_submission_tags_%'"
+      "SELECT name FROM sqlite_schema WHERE type='trigger' AND name LIKE 'journal_submission_tags_%'"
     )
     .all()
-    .map((row) => ({ name: String(row.name), sql: String(row.sql ?? '') }))
-  expect(triggerSqls.map((t) => t.name).sort()).toEqual([
-    'journal_submission_tags_delete',
-    'journal_submission_tags_retire'
-  ])
-  for (const trigger of triggerSqls) {
-    expect(trigger.sql).not.toMatch(/json_valid|json_extract/i)
+  expect(triggerSqls).toEqual([])
+  for (const stmt of [
+    "EXPLAIN UPDATE journal_submission_attempts SET current=0, dispatch_state='rejected' WHERE session_id=? AND epoch=? AND message_id=?",
+    'EXPLAIN DELETE FROM journal_submission_attempts WHERE session_id=? AND epoch=? AND message_id=?'
+  ]) {
+    const ops = database
+      .prepare(stmt)
+      .all(SESSION, EPOCH, 'any')
+      .map(
+        (row) => `${String(row.opcode ?? '')}:${String(row.p4 ?? '')}:${String(row.comment ?? '')}`
+      )
+      .join('\n')
+    expect(ops).not.toContain('journal_submission_tags')
   }
 
   // Ordinary client sends (admitted_personal=1) and untagged host coordinator mail (admitted_personal=0) insert 0 tag rows.
@@ -225,7 +239,7 @@ it('writes zero tag rows for ordinary client sends and coordinator mail, and avo
     Number(database.prepare('SELECT count(*) AS n FROM journal_submission_tags').get()?.n ?? -1)
   ).toBe(0)
 
-  // Explicitly tagged continuation: pending -> accepted triggers 0 tag-table mutations, and rejection removes the tag.
+  // Explicitly tagged continuation: accepted hits, retired/rejected misses, and epoch prune + chat delete clean the tag table directly.
   const contId = '1700000002000-abcdef0123456789fedcba9876543210'
   insertAttempt.run(
     SESSION,
@@ -244,14 +258,11 @@ it('writes zero tag rows for ordinary client sends and coordinator mail, and avo
       'INSERT INTO journal_submission_tags(session_id, epoch, fingerprint, tag, message_id) VALUES (?, ?, ?, ?, ?)'
     )
     .run(SESSION, EPOCH, FINGERPRINT, 'abcdef0123456789', contId)
-  const beforeAccept = Number(database.prepare('SELECT total_changes() AS n').get()?.n ?? 0)
   database
     .prepare(
       "UPDATE journal_submission_attempts SET dispatch_state='accepted' WHERE session_id=? AND epoch=? AND message_id=?"
     )
     .run(SESSION, EPOCH, contId)
-  const afterAccept = Number(database.prepare('SELECT total_changes() AS n').get()?.n ?? 0)
-  expect(afterAccept - beforeAccept).toBe(1)
   expect(
     readJournalSqlInput(new JournalSqlScope(database, SESSION, EPOCH), {
       kind: 'submission-with-tag',
@@ -259,6 +270,42 @@ it('writes zero tag rows for ordinary client sends and coordinator mail, and avo
       tag: 'abcdef0123456789'
     })
   ).toEqual({ kind: 'submission-with-tag', messageId: contId })
+
+  // Epoch pruning deletes retired-epoch rows from journal_submission_tags directly.
+  database
+    .prepare(
+      `INSERT INTO journal_chat_state(session_id, workspace_id, epoch, last_sequence)
+       VALUES (?, 'ws-1', 'epoch-2', 1)`
+    )
+    .run(SESSION)
+  for (let pass = 0; pass < 10; pass++) {
+    const res = pruneJournalDomainRetiredPage(database, {
+      sessionId: SESSION,
+      epoch: 'epoch-2',
+      generation: 1
+    })
+    if (res.kind !== 'domain-retired' || !res.more) {
+      break
+    }
+  }
+  expect(
+    Number(
+      database
+        .prepare('SELECT count(*) AS n FROM journal_submission_tags WHERE session_id=? AND epoch=?')
+        .get(SESSION, EPOCH)?.n ?? -1
+    )
+  ).toBe(0)
+
+  // Chat deletion removes remaining tag rows across all epochs directly.
+  database
+    .prepare(
+      'INSERT INTO journal_submission_tags(session_id, epoch, fingerprint, tag, message_id) VALUES (?, ?, ?, ?, ?)'
+    )
+    .run(SESSION, 'epoch-2', FINGERPRINT, 'abcdef0123456789', contId)
+  deleteJournalDomainChatRowsPage(database, SESSION)
+  expect(
+    Number(database.prepare('SELECT count(*) AS n FROM journal_submission_tags').get()?.n ?? -1)
+  ).toBe(0)
 })
 
 it('reads userStopInForce without scanning failed-turn journal_items on fresh and upgraded v2 schemas', () => {

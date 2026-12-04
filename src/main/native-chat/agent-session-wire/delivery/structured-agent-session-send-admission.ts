@@ -172,12 +172,15 @@ export async function admitStructuredAgentSessionSend(
         ...(params.expectedEpoch !== undefined ? { expectedEpoch: params.expectedEpoch } : {})
       },
       () => {
-        try {
-          params.admitting?.()
-        } catch (error) {
-          refused = { error }
-          throw error
+        const assertAdmitting = () => {
+          try {
+            params.admitting?.()
+          } catch (error) {
+            refused = { error }
+            throw error
+          }
         }
+        assertAdmitting()
         return {
           facts: {
             send: copyJournalCurrentWorkAuthority(
@@ -188,8 +191,11 @@ export async function admitStructuredAgentSessionSend(
               )
             )
           },
-          custody: (sender) =>
-            context.deps.queuedAgentMessageOwed?.(ctx.sessionId, sender) ?? 'owed',
+          custody: (sender) => {
+            const answer = context.deps.queuedAgentMessageOwed?.(ctx.sessionId, sender) ?? 'owed'
+            assertAdmitting()
+            return answer
+          },
           ...(ctx.operationReceipt ? { receipt: ctx.operationReceipt } : {})
         }
       }

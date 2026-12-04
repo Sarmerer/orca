@@ -177,8 +177,13 @@ function readInput(
       }
     case 'submission-with-tag': {
       const row = scope.db
-        .prepare(`SELECT message_id FROM journal_submission_tags
-        WHERE session_id=? AND epoch=? AND fingerprint=? AND tag=?
+        .prepare(`SELECT t.message_id
+        FROM journal_submission_tags t
+        JOIN journal_submission_attempts a INDEXED BY journal_submission_head
+          ON a.session_id=t.session_id AND a.epoch=t.epoch AND a.message_id=t.message_id
+        WHERE t.session_id=? AND t.epoch=? AND t.fingerprint=? AND t.tag=?
+          AND a.current=1 AND a.dispatch_state<>'rejected'
+        ORDER BY t.message_id ASC
         LIMIT 1`)
         .get(...scope.prefix, operation.fingerprint, operation.tag)
       return {

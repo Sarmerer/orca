@@ -38,15 +38,6 @@ export class DispatchChangeListeners {
   }
 
   close(): void {
-    const pending: (() => void)[] = []
-    for (const listeners of this.byDispatch.values()) {
-      for (const listener of listeners) {
-        pending.push(listener)
-      }
-    }
     this.byDispatch.clear()
-    for (const listener of pending) {
-      listener()
-    }
   }
 }

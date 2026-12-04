@@ -70,6 +70,9 @@ export async function createSupervisedHarness(options?: {
   agent?: 'antigravity' | 'claude'
   supervised?: boolean
   sessionId?: OrcaSessionId
+  queuedAgentMessageOwed?: NonNullable<
+    NonNullable<Parameters<typeof createQueuedMessageTestRig>[0]>['hostDeps']
+  >['queuedAgentMessageOwed']
 }) {
   const agent = options?.agent ?? 'antigravity'
   const sessionId = options?.sessionId ?? WORKER
@@ -85,7 +88,12 @@ export async function createSupervisedHarness(options?: {
   const current = await createQueuedMessageTestRig({
     sessionId,
     now: () => clock,
-    hostDeps: { agents },
+    hostDeps: {
+      agents,
+      ...(options?.queuedAgentMessageOwed
+        ? { queuedAgentMessageOwed: options.queuedAgentMessageOwed }
+        : {})
+    },
     onRequestFailure: (failure) => failures.push(failure),
     attach:
       agent === 'antigravity'
@@ -104,7 +112,11 @@ export async function createSupervisedHarness(options?: {
   })
   const database = new OrchestrationDb(':memory:')
   disposals.push(async () => {
-    database.close()
+    try {
+      database.close()
+    } catch {
+      // Test may close the DB explicitly to exercise shutdown teardown.
+    }
     await current.dispose()
   })
   const { host, store } = current
@@ -182,6 +194,33 @@ export async function createSupervisedHarness(options?: {
     return (await journal.reads.pendingSubmissions()).filter(({ origin }) => origin === 'host')
   }
 
+  async function enqueueQueuedCoordinatorMail(text: string, turnId = 'turn-1') {
+    await journal.appendItem(
+      { provider: 'orca', clientMessageId: turnId },
+      { kind: 'turn', turnId, providerTurnId: turnId, state: 'running', startedAt: NOW },
+      { fence: fence(), turnScope: AGENT_JOURNAL_THREAD_SCOPE }
+    )
+    const mail = await current.send(text, 'queue-if-active', {
+      internal: true,
+      from: {
+        kind: 'agent',
+        senders: [],
+        orchestration: {
+          message: 'mail-notice',
+          mailbox: `dispatch:${dispatch!.id}`,
+          dispatchId: dispatch!.id,
+          messages: [
+            { messageId: 'm1', runId: run.id, from: formatOrcaSessionAddress(COORDINATOR) }
+          ]
+        }
+      }
+    }).result
+    if (!mail.ok || !('queued' in mail.value)) {
+      throw new Error(`Expected coordinator mail to queue while ${turnId} is running`)
+    }
+    return mail.value.queued.messageId
+  }
+
   return {
     rig: current,
     host,
@@ -197,6 +236,7 @@ export async function createSupervisedHarness(options?: {
       clock += ms
     },
     appendFailedTurnFromNotice,
+    enqueueQueuedCoordinatorMail,
     coordinatorMail,
     hostContinuations
   }

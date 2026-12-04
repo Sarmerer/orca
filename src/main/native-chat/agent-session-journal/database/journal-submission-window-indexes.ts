@@ -52,14 +52,12 @@ CREATE INDEX IF NOT EXISTS journal_items_opener_sequence
 const AGENT_SESSION_TAB_LOOKUP_INDEX = `
 CREATE INDEX IF NOT EXISTS agent_session_tabs_session ON agent_session_tabs(session_id);`
 
-// Opt-in lookup for tagged host continuations: populated explicitly on tagged admission, never by an
-// INSERT trigger on ordinary sends or mail, and cleaned up on retirement/rejection/delete with zero JSON work.
+// Opt-in lookup for tagged host continuations: populated explicitly on tagged admission, never by
+// triggers on ordinary sends, retirements, or deletes; pruned directly via JOURNAL_EPOCH_TABLES.
 function ensureJournalSubmissionTags(db: Database.Database): void {
   if (
     db
-      .prepare(
-        "SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='journal_submission_tags_retire'"
-      )
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='journal_submission_tags'")
       .get()
   ) {
     return
@@ -74,23 +72,6 @@ function ensureJournalSubmissionTags(db: Database.Database): void {
         message_id TEXT NOT NULL,
         PRIMARY KEY(session_id, epoch, fingerprint, tag, message_id)
       ) WITHOUT ROWID;
-      CREATE TRIGGER IF NOT EXISTS journal_submission_tags_retire
-        AFTER UPDATE OF current, dispatch_state ON journal_submission_attempts
-        WHEN old.admitted_personal=0 AND old.current=1 AND old.dispatch_state<>'rejected'
-          AND (new.current=0 OR new.dispatch_state='rejected')
-        BEGIN
-          DELETE FROM journal_submission_tags
-          WHERE session_id=old.session_id AND epoch=old.epoch AND fingerprint=old.fingerprint
-            AND tag=substr(old.message_id, 15, 16) AND message_id=old.message_id;
-        END;
-      CREATE TRIGGER IF NOT EXISTS journal_submission_tags_delete
-        AFTER DELETE ON journal_submission_attempts
-        WHEN old.admitted_personal=0 AND old.current=1 AND old.dispatch_state<>'rejected'
-        BEGIN
-          DELETE FROM journal_submission_tags
-          WHERE session_id=old.session_id AND epoch=old.epoch AND fingerprint=old.fingerprint
-            AND tag=substr(old.message_id, 15, 16) AND message_id=old.message_id;
-        END;
     `)
   )
 }
