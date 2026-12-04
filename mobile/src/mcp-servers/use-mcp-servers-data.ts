@@ -22,6 +22,7 @@ import {
 import { defineHostQuery, useHostQuery } from '../query/host-query'
 import { hostQueryKey } from '../query/host-query-key'
 import { refetchHostQueryAfterInFlight } from '../query/host-event-router'
+import { mcpServersQuery, useShownCheckBasis } from './mcp-check-basis'
 import { preflightDetectAgentsRead } from '../session/agent-launch/mobile-agent-detection-operations'
 import type { RpcClient } from '../transport/rpc/rpc-client-contract'
 import {
@@ -30,20 +31,9 @@ import {
   mcpServerProblemsCancel,
   mcpServerProblemsRead,
   mcpServersDiscoverRead,
-  mcpServersListRead,
   type PhoneMcpServer,
   type PhoneMcpServerList
 } from './mcp-server-operations'
-
-const mcpServersQuery = defineHostQuery<typeof NO_HOST_LIST_INPUT, PhoneMcpServerList>({
-  family: 'mcpServers.list',
-  fetch: async (client) =>
-    mcpServersListRead.interpret(await mcpServersListRead.request(client, {})),
-  staleTime: 0,
-  gcTime: 5 * 60_000,
-  refetchOnWindowFocus: true,
-  signal: { events: ['mcpServersChanged'] }
-})
 
 // Null: the host can't list them yet (a later Orca adds it), so the section stays hidden.
 const discoveredQuery = defineHostQuery({
@@ -187,7 +177,7 @@ export function useMcpServersData(hostId: string, client: RpcClient | null, enab
     ]
   }, [repos.data, folders.data])
 
-  const problems = useMcpServerProblems(client, list.data?.servers ?? null)
+  const problems = useMcpServerProblems(hostId, client, list.data?.servers ?? null)
 
   return {
     list: list.data ?? null,
@@ -203,12 +193,16 @@ export function useMcpServersData(hostId: string, client: RpcClient | null, enab
   }
 }
 
+const NO_SHOWN_PROBLEMS: Readonly<Record<string, BotToolProblem>> = {}
+
 /** The CLI's check, which starts the servers, so it runs once the page lists them and stops when it closes. */
 function useMcpServerProblems(
+  hostId: string,
   client: RpcClient | null,
   servers: readonly PhoneMcpServer[] | null
 ): Readonly<Record<string, BotToolProblem>> {
   const [problems, setProblems] = useState<Readonly<Record<string, BotToolProblem>>>({})
+  const { answered, stale } = useShownCheckBasis(hostId, client)
   // Checked again only when a server comes or goes, never on a switch.
   const ids = servers
     ?.filter((server) => !server.signIn)
@@ -227,13 +221,17 @@ function useMcpServerProblems(
       .request(client, { requestId }, { timeoutMs: 120_000 })
       .then((reply) => {
         if (live) {
-          setProblems(mcpServerProblemsRead.interpret(reply).problems)
+          const answer = mcpServerProblemsRead.interpret(reply)
+          setProblems(answer.problems)
+          answered(answer.checkBasis)
         }
       })
       .catch(() => {})
     // The list or its agents' Arguments changed: the check no longer says how they are now.
+    // A reconnect's replayed ready stands for notices missed meanwhile, so it counts as one.
     const stopListening = subscribeSharedClientEvents(client, (event) => {
-      if (event.type === 'mcpServersChanged' && live) {
+      const missedNotices = event.type === 'ready' && 'replayed' in event && event.replayed === true
+      if ((event.type === 'mcpServersChanged' || missedNotices) && live) {
         live = false
         setProblems({})
       }
@@ -244,6 +242,6 @@ function useMcpServerProblems(
       stopListening()
       void mcpServerProblemsCancel.request(client, { requestId }).catch(() => {})
     }
-  }, [client, ids])
-  return problems
+  }, [client, ids, answered])
+  return stale ? NO_SHOWN_PROBLEMS : problems
 }

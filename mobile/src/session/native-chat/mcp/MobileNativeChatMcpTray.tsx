@@ -1,3 +1,4 @@
+import { useShownCheckBasis } from '../../../mcp-servers/mcp-check-basis'
 import { subscribeSharedClientEvents } from '../../../transport/connection/shared-client-events'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useWindowDimensions } from 'react-native'
@@ -60,6 +61,8 @@ function useOrcaMcpProblems(
   const [problems, setProblems] = useState(NO_PROBLEMS)
   const client = orca?.client
   const agent = orca?.agent
+  // A shown check under settings the host no longer runs is old, even with no notice of it.
+  const { answered, stale } = useShownCheckBasis(orca?.hostId, client ?? null)
   useEffect(() => {
     if (!client || !ids) {
       return undefined
@@ -76,15 +79,19 @@ function useOrcaMcpProblems(
       )
       .then((reply) => {
         if (live) {
-          setProblems(mcpServerProblemsRead.interpret(reply).problems)
+          const answer = mcpServerProblemsRead.interpret(reply)
+          setProblems(answer.problems)
+          answered(answer.checkBasis)
         }
       })
       // A check that can't run leaves the rows as the host listed them.
       .catch(() => {})
     // The list or the agent's Arguments changed while the tray is open: the check no longer says
     // how the servers are now, so its rows go back to as the host lists them, a late answer too.
+    // A reconnect's replayed ready stands for notices missed meanwhile, so it counts as one.
     const stopListening = subscribeSharedClientEvents(client, (event) => {
-      if (event.type === 'mcpServersChanged' && live) {
+      const missedNotices = event.type === 'ready' && 'replayed' in event && event.replayed === true
+      if ((event.type === 'mcpServersChanged' || missedNotices) && live) {
         live = false
         setProblems(NO_PROBLEMS)
         void mcpServerProblemsCancel.request(client, { requestId }).catch(() => {})
@@ -95,8 +102,8 @@ function useOrcaMcpProblems(
       stopListening()
       void mcpServerProblemsCancel.request(client, { requestId }).catch(() => {})
     }
-  }, [agent, client, ids])
-  return problems
+  }, [agent, client, ids, answered])
+  return stale ? NO_PROBLEMS : problems
 }
 
 function McpTrayContent({ panel }: { panel: MobileStructuredMcpPanel }) {

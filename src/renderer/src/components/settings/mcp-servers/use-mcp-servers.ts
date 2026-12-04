@@ -10,8 +10,8 @@ import { getRuntimeTargetHostId } from '@/runtime/rpc/targets/runtime-client-tar
 import {
   cancelMcpServerProblems,
   discoverMcpServers,
+  readMcpServerCheck,
   readMcpServerList,
-  readMcpServerProblems,
   type McpServerList
 } from '@/runtime/mcp-servers/mcp-servers-client'
 import { botToolErrorMessage } from '@/components/bots/bot-tools-client'
@@ -35,6 +35,9 @@ export function useMcpServers(target: RuntimeClientTarget, withChecks = false): 
   const [error, setError] = useState<string | null>(null)
   // Only the newest read lands: a slow one must not overwrite a later change.
   const generation = useRef(0)
+  // The settings the shown check ran under: a list read after it naming others makes it old, even
+  // when the change's own notice never arrived.
+  const shownBasis = useRef<string | undefined>(undefined)
   const host = useStableMcpTarget(target)
   const hostId = getRuntimeTargetHostId(host)
 
@@ -49,6 +52,15 @@ export function useMcpServers(target: RuntimeClientTarget, withChecks = false): 
           setList(nextList)
           setDiscovered(nextDiscovered)
           setError(null)
+          const basis = nextList.checkBasis
+          if (
+            shownBasis.current !== undefined &&
+            basis !== undefined &&
+            basis !== shownBasis.current
+          ) {
+            shownBasis.current = undefined
+            setProblems({})
+          }
         }
       },
       (caught: unknown) => {
@@ -71,10 +83,11 @@ export function useMcpServers(target: RuntimeClientTarget, withChecks = false): 
     let live = true
     // Its own request: letting go of it leaves a tray's or another page's check running.
     const requestId = newMcpProblemsRequestId()
-    void readMcpServerProblems(host, { requestId }).then(
+    void readMcpServerCheck(host, { requestId }).then(
       (found) => {
         if (live) {
-          setProblems(found)
+          shownBasis.current = found.checkBasis
+          setProblems(found.problems)
         }
       },
       // A check that can't run leaves the rows as the list says them.
@@ -83,10 +96,12 @@ export function useMcpServers(target: RuntimeClientTarget, withChecks = false): 
     // The list or its agents' Arguments changed: the check no longer says how they are now.
     const stopListening = onMcpServersChanged(() => {
       live = false
+      shownBasis.current = undefined
       setProblems({})
     }, hostId)
     return () => {
       live = false
+      shownBasis.current = undefined
       stopListening()
       cancelMcpServerProblems(host, requestId)
     }
