@@ -24,6 +24,7 @@ import { useTranslate } from '@/i18n/use-translate'
 import { readBots, subscribeToBotChanges } from '@/lib/bot-catalog-snapshot'
 import { botRefKey } from '@/lib/bot-hosts'
 import { readBotItemsSeenVersion, subscribeBotItemsSeen } from '@/lib/bot-items-seen'
+import { useBotItemMarkOverlayVersion } from '@/lib/bot-item-marks-for-bot'
 import { VirtualizedList } from '@/components/ui/virtualized-list'
 import { getFocusedAgentPaneKeyForWorktree } from '@/components/sidebar/workspace-card/activity/focused-agent-row-highlight'
 import type { ThreadReadFilter } from '../../../../../shared/agent-status/presentation/agents-view-thread-filters'
@@ -34,12 +35,7 @@ import type { Bot } from '../../../../../shared/bot-types'
 import { botOfWorkspace } from './activity-inbox-bot-workspace'
 import { withOpenedEntry } from './activity-inbox-opened'
 import { agentEntriesOf, type AgentEntryCache } from './activity-inbox-agent-entries'
-import {
-  ActivityInboxBotItemsReader,
-  createActivityInboxReaderSelector,
-  useActivityInboxBotSources,
-  useActivityInboxNewBotsKey
-} from './ActivityInboxBotRows'
+import { ActivityInboxBotItemsReader, useActivityInboxBotSources } from './ActivityInboxBotRows'
 import { ActivityInboxEntryRow, type ActivityInboxEntry } from './activity-inbox-entries'
 import { ActivityInboxEmpty } from './ActivityInboxEmpty'
 import { ActivityInboxMarkAllRead } from './ActivityInboxMarkAllRead'
@@ -65,6 +61,7 @@ import {
 } from './activity-inbox-selection'
 import { useActivityInboxKeyboard } from './use-activity-inbox-keyboard'
 import { useBotItemsByBot } from './use-bot-items-by-bot'
+import { useActivityInboxReaderBots } from './use-activity-inbox-reader-bots'
 
 const NO_BOTS: readonly Bot[] = []
 const NO_KEYS: ReadonlySet<string> = new Set()
@@ -94,6 +91,8 @@ export default function ActivityInbox({
   const itemMarks = useAppStore((s) => s.botItemActivityMarks)
   // A Mark all read on its way reads its rows until the host answers.
   const readAllVersion = useSyncExternalStore(subscribeBotItemReadAll, readBotItemReadAllVersion)
+  // A watermark host's marks are its record with this window's sends over it: rows follow both.
+  const markOverlayVersion = useBotItemMarkOverlayVersion()
   // The row you last opened from this list; kept listed and highlighted until you open another or leave.
   const [opened, setOpened] = useState<ActivityInboxEntry | null>(null)
   const [popoverItem, setPopoverItem] = useState<{
@@ -140,7 +139,7 @@ export default function ActivityInbox({
   )
   const entries = useMemo(
     () =>
-      recomputeOn([seenVersion, readAllVersion], () => {
+      recomputeOn([seenVersion, readAllVersion, markOverlayVersion], () => {
         const all: ActivityInboxEntry[] = [
           ...agentEntries,
           ...buildBotItemEntries(itemsByBot, countedBotsByKey, itemMarks, openedKey)
@@ -167,6 +166,7 @@ export default function ActivityInbox({
       itemMarks,
       seenVersion,
       readAllVersion,
+      markOverlayVersion,
       sources.requests,
       bots,
       opened,
@@ -191,23 +191,11 @@ export default function ActivityInbox({
     setStatusFilter('all')
     setSearchQuery('')
   }, [])
-  const [selectReaderBots] = useState(createActivityInboxReaderSelector)
-  const newBotsKey = useActivityInboxNewBotsKey()
-  const readerBots = useMemo(
-    () =>
-      recomputeOn([seenVersion, allBots, newBotsKey], () =>
-        selectReaderBots(sources.bots, countedBotsByKey, unreadsOnly ? itemMarks : null)
-      ),
-    [
-      seenVersion,
-      allBots,
-      newBotsKey,
-      selectReaderBots,
-      sources.bots,
-      countedBotsByKey,
-      unreadsOnly,
-      itemMarks
-    ]
+  const readerBots = useActivityInboxReaderBots(
+    sources.bots,
+    countedBotsByKey,
+    unreadsOnly,
+    itemsByBot
   )
   // Rows read while Unreads is on stay, dimmed, until you flip it or leave Activity: none jumps away mid-read.
   const [keptWhileUnreadsOnly, setKeptWhileUnreadsOnly] = useState<ReadonlySet<string>>(NO_KEYS)

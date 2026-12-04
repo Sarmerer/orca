@@ -37,6 +37,7 @@ import {
   type BotItemActivityMarks
 } from './activity-inbox-bot-item-marks'
 import { useLiveAccessRequests } from './use-live-access-requests'
+import { useBoundedReadRetry } from './activity-inbox-read-retry'
 
 // Inbox rows show Needs you items only, never worker badges, so worker notices do not need item re-reads.
 const INBOX_ITEMS_KINDS: readonly BotChangeKind[] = ['items']
@@ -160,6 +161,13 @@ export const ActivityInboxBotItemsReader = React.memo(function ActivityInboxBotI
     rereadHeld
   )
   const key = botRefKey(bot)
+  // Where no Retry shows, a failed read tries again by itself a few times; notices read again regardless.
+  useBoundedReadRetry(
+    !offerRetry,
+    (state === 'failed' || refreshFailed) && !pending,
+    landed && !pending && !refreshFailed,
+    retry
+  )
   const staleDays = botItemStaleDays(bot.itemsStale)
   // The list read's mark, held as this visit opened.
   const mark = useBotItemsSeenMark(bot, read, landed)
