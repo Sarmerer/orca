@@ -27,26 +27,23 @@ export async function sendStructuredAgentSessionForClient(
   const host = requireStructuredSessionHost(context, params.envelope.sessionId)
   // Person provenance lets undelivered text recover as an ordinary queued card.
   const typedBy = typedByOf(context)
+  const result = await host.send(structuredCallerFor(context), {
+    ...params,
+    body: { ...params.body, ...(typedBy ? { typedBy } : {}) },
+    userSend: true,
+    queuedImageCards: readsQueuedImageCards(context)
+  })
+  recordMobileChatSend(context.clientKind, host.sessionAgent(params.envelope.sessionId), result)
   const capabilities = context.clientCapabilities ?? []
-  const repliesAtAcceptance =
+  if (
+    !result.ok ||
+    // Queue receipts replay unchanged, including to older clients.
+    agentSessionSendSubmission(result.value)?.dispatchState !== 'pending' ||
     context.clientKind === undefined ||
     capabilities.includes(AGENT_SESSION_ACCEPTED_SEND_RUNTIME_CAPABILITY) ||
     // Phones advertising current requests (0.0.57+) draw a later rejection in place.
     (context.clientKind === 'mobile' &&
       capabilities.includes(AGENT_SESSION_CURRENT_REQUESTS_CLIENT_CAPABILITY))
-  const result = await host.send(structuredCallerFor(context), {
-    ...params,
-    body: { ...params.body, ...(typedBy ? { typedBy } : {}) },
-    userSend: true,
-    queuedImageCards: readsQueuedImageCards(context),
-    ...(repliesAtAcceptance ? {} : { replyWaitsForSettlement: true as const })
-  })
-  recordMobileChatSend(context.clientKind, host.sessionAgent(params.envelope.sessionId), result)
-  if (
-    !result.ok ||
-    // Queue receipts replay unchanged, including to older clients.
-    agentSessionSendSubmission(result.value)?.dispatchState !== 'pending' ||
-    repliesAtAcceptance
   ) {
     return result
   }

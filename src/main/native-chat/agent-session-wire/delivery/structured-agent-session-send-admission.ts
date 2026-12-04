@@ -36,8 +36,6 @@ export type StructuredSendAdmissionParams = {
   selection?: Readonly<Record<string, string>>
   optionsAgent?: StructuredAgentId
   targetSelection?: StructuredAgentSessionTargetSelection
-  /** The caller's reply waits for the send to settle, so a pick's send keeps its queue receipt. */
-  replyWaitsForSettlement?: true
   userSend?: true
   personsMessage?: true
   usageLimitContinuationOfTurnItemId?: string
@@ -103,19 +101,6 @@ export async function admitStructuredAgentSessionSend(
   ) {
     targetSelection = undefined
   }
-  // The chat's own agent with nothing of its own, into an empty queue, is an ordinary send: it has
-  // no switch for a card to carry across a crash. Admission keeps the pick only if it queues anyway,
-  // deciding in the same write, so a turn or question arriving first still finds its pick.
-  const pickOnlyIfQueued = Boolean(
-    targetSelection &&
-    targetSelection.agent === record?.provider &&
-    !targetSelection.options &&
-    !targetSelection.permissionMode &&
-    !params.replyWaitsForSettlement &&
-    !pendingSwitch &&
-    ctx.journal.queuedMessages.waitingCount() === 0 &&
-    !context.sessions.get(ctx.sessionId)?.pickResolving
-  )
   // Refused now, with a reason the composer words, rather than as a card that can never send.
   const approvalRefusal =
     targetSelection && record && targetSelection.agent !== record.provider
@@ -181,8 +166,7 @@ export async function admitStructuredAgentSessionSend(
             : {}),
           ...(source ? { source } : {}),
           options: captured.options,
-          ...(targetSelection ? { targetSelection } : {}),
-          ...(pickOnlyIfQueued ? { pickOnlyIfQueued: true as const } : {})
+          ...(targetSelection ? { targetSelection } : {})
         },
         fromPerson,
         fromAgent: !fromPerson && params.body.from !== undefined,

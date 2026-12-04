@@ -279,7 +279,6 @@ export type RigSendOptions = {
   carried?: Readonly<Record<string, string>>
   optionsAgent?: 'claude' | 'codex'
   targetSelection?: StructuredAgentSessionTargetSelection
-  replyWaitsForSettlement?: true
   /** The runtime fence the client last saw; the rig's first one otherwise. */
   fence?: number
 }

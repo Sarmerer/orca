@@ -194,8 +194,6 @@ export type JournalSubmissionInput = {
   source?: Pick<AgentSessionMessageSource, 'kind'>
   options?: AgentSessionExecutionOptions
   targetSelection?: StructuredAgentSessionTargetSelection
-  /** The pick names the running agent with nothing of its own: kept only on a send that queues. */
-  pickOnlyIfQueued?: true
 }
 
 /** The submission's queue link constitutes the entire handoff. */

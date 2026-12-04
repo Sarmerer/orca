@@ -1,6 +1,4 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { AGENT_JOURNAL_THREAD_SCOPE } from '../../../../../shared/agent-session/journal/agent-session-journal-types'
-import { APPROVAL } from './structured-agent-session-leftover-settlement.test-fixture'
 import { agentSessionRefusalNotice } from '../../../../../shared/agent-session/failures/agent-session-refusal-notice'
 import {
   createQueuedMessageTestRig,
@@ -181,115 +179,10 @@ it('refuses a pick that would drop the approvals the chat asks for, in words the
   expect(current.dispatch.mock.calls).toHaveLength(0)
 })
 
-it("sends an idle message for the chat's own agent straight through, as before picks", async () => {
-  const current = await switchingRig()
-  const first = await current.workingSend()
-  await current.settleAccepted(first, 'first')
-  const sent = current.send('Still Claude', undefined, { targetSelection: { agent: 'claude' } })
-  const result = await sent.result
-  expect(result).toMatchObject({ ok: true })
-  expect(result.ok && 'queued' in result.value).toBe(false)
-  await eventually(() => expect(current.dispatch.mock.calls).toHaveLength(2))
-})
-
 it('refuses a pick to an agent that never asks from a chat with no saved mode, which asks', async () => {
   const current = await switchingRig()
   expect(current.store.getRecord(SESSION)?.permissionMode).toBeUndefined()
   const sent = current.send('On Pi', undefined, { targetSelection: { agent: 'pi' } })
   expect(await sent.result).toMatchObject({ ok: false })
   expect(current.store.getRecord(SESSION)?.provider).toBe('claude')
-})
-
-it("queues a message naming the chat's own agent with its pick while a turn runs", async () => {
-  const current = await switchingRig()
-  await current.workingSend()
-  const queued = await current.send('After this turn', 'queue-if-active', {
-    targetSelection: { agent: 'claude' }
-  }).result
-  if (!queued.ok || !('queued' in queued.value)) {
-    throw new Error('expected the message to queue')
-  }
-  const journal = current.host.collaboratorsForTests().sessions.get(SESSION)!.journal
-  expect(await journal.queuedMessages.get(queued.value.queued.messageId)).toMatchObject({
-    targetSelection: { agent: 'claude' }
-  })
-})
-
-it('keeps an own-agent pick when a question arrives as the send is admitted', async () => {
-  const current = await switchingRig()
-  const first = await current.workingSend()
-  await current.settleAccepted(first, 'first')
-  const journal = current.host.collaboratorsForTests().sessions.get(SESSION)!.journal
-  const write = journal.write.bind(journal)
-  vi.spyOn(journal, 'write').mockImplementationOnce(async (...args) => {
-    current.providerEvents().appendItem(
-      APPROVAL,
-      {
-        kind: 'approval',
-        title: 'Run command?',
-        detail: null,
-        options: [{ id: 'yes', label: 'Allow' }],
-        resolution: { state: 'pending', selectedOptionId: null, resolvedBy: null, resolvedAt: null }
-      },
-      { turnScope: AGENT_JOURNAL_THREAD_SCOPE }
-    )
-    await current.host.flushStreamedEvents(SESSION)
-    return write(...args)
-  })
-  const queued = await current.send('After the question', 'queue-if-active', {
-    targetSelection: { agent: 'claude' }
-  }).result
-  if (!queued.ok || !('queued' in queued.value)) {
-    throw new Error('expected the message to queue')
-  }
-  expect(await journal.queuedMessages.get(queued.value.queued.messageId)).toMatchObject({
-    targetSelection: { agent: 'claude' }
-  })
-})
-
-it("keeps an own-agent pick, as before picks, while only a newer build's approval waits", async () => {
-  const current = await switchingRig()
-  const first = await current.workingSend()
-  await current.settleAccepted(first, 'first')
-  current.providerEvents().appendItem(
-    APPROVAL,
-    {
-      kind: 'approval',
-      title: 'Run command?',
-      detail: null,
-      // A subject kind this build can't draw, so the approval can't be answered here.
-      subject: { kind: JSON.parse('"future-subject"') },
-      options: [{ id: 'yes', label: 'Allow' }],
-      resolution: { state: 'pending', selectedOptionId: null, resolvedBy: null, resolvedAt: null }
-    },
-    { turnScope: AGENT_JOURNAL_THREAD_SCOPE }
-  )
-  await current.host.flushStreamedEvents(SESSION)
-  const queued = await current.send('Still Claude', 'queue-if-active', {
-    targetSelection: { agent: 'claude' }
-  }).result
-  if (!queued.ok || !('queued' in queued.value)) {
-    throw new Error('expected the message to queue')
-  }
-  const journal = current.host.collaboratorsForTests().sessions.get(SESSION)!.journal
-  expect(await journal.queuedMessages.get(queued.value.queued.messageId)).toMatchObject({
-    targetSelection: { agent: 'claude' }
-  })
-})
-
-it("keeps an idle own-agent pick's card for a client whose reply waits for the send to settle", async () => {
-  const current = await switchingRig()
-  const first = await current.workingSend()
-  await current.settleAccepted(first, 'first')
-  const queued = await current.send('Still Claude', 'queue-if-active', {
-    targetSelection: { agent: 'claude' },
-    replyWaitsForSettlement: true
-  }).result
-  if (!queued.ok || !('queued' in queued.value)) {
-    throw new Error('expected the message to queue')
-  }
-  const journal = current.host.collaboratorsForTests().sessions.get(SESSION)!.journal
-  expect(await journal.queuedMessages.get(queued.value.queued.messageId)).toMatchObject({
-    targetSelection: { agent: 'claude' }
-  })
 })
