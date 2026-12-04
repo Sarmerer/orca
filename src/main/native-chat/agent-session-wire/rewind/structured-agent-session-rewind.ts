@@ -132,7 +132,7 @@ export async function rewindStructuredAgentSession(
                   itemId: params.itemId,
                   provider: record.provider,
                   nativeId: head?.nativeId ?? '',
-                  ...(portable ? { portable } : {})
+                  portable
                 })
               : null
           if (!cut) {
