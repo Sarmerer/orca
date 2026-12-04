@@ -611,3 +611,31 @@ it('opens on the running agent when a saved pick is not listed, keeping its pick
   expect(screen.getByRole('tab', { name: 'Claude' }).tabIndex).toBe(0)
   expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
 })
+
+it('keeps a typed search and its focus when a CLI update is noticed, until the query clears', async () => {
+  const update: SessionOptionsSurface['cliUpdate'] = {
+    agent: 'claude',
+    models: [],
+    runnable: true,
+    phase: 'idle',
+    start: noop,
+    openFailure: noop
+  }
+  const view = render(<Harness onCommitRows={noop} />)
+  const search = screen.getByPlaceholderText<HTMLInputElement>('Search all models and agents…')
+  await act(async () => {
+    fireEvent.change(search, { target: { value: 'opus' } })
+  })
+  act(() => search.focus())
+  view.rerender(<Harness onCommitRows={noop} cliUpdate={update} />)
+  expect(screen.getByPlaceholderText<HTMLInputElement>('Search all models and agents…').value).toBe(
+    'opus'
+  )
+  expect(document.activeElement).toBe(search)
+  // Cleared, the session list shows the update.
+  await act(async () => {
+    fireEvent.change(search, { target: { value: '' } })
+  })
+  view.rerender(<Harness onCommitRows={noop} cliUpdate={update} />)
+  expect(screen.getByPlaceholderText('Search Claude models…')).toBeTruthy()
+})

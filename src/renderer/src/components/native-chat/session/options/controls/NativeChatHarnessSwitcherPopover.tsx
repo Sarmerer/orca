@@ -127,24 +127,24 @@ function HarnessSwitcherBody({
     ? (chatEntries.find((entry) => entry.agent === currentPaneAgent) ?? null)
     : null
   const showingLiveActive = currentPaneAgent === harnessSwitch.activeAgent
+  // Any pane change (rail, search pick, Cancel) remounts the input empty; the query clears with it.
+  const [searchQuery, setSearchQuery] = usePaneSearchQuery(currentPaneAgent)
   // Why kept for the open: a list that swaps when the catalog lands would drop what the user typed.
+  // A CLI update noticed while a query is typed waits for the query to clear (or the next open).
   const openedOnSession = useSessionListChoice(
     currentPaneAgent,
     Boolean(pending) || Boolean(cliUpdate),
-    paneEntry
+    paneEntry,
+    searchQuery.trim() !== ''
   )
   // The live chat lists its session's own models while the launch catalog is unread, empty or needs a CLI update.
   const liveFromSession =
-    showingLiveActive &&
-    model.kind.type === 'select' &&
-    (Boolean(cliUpdate) || openedOnSession || !paneEntry)
+    showingLiveActive && model.kind.type === 'select' && (openedOnSession || !paneEntry)
   const refused = () => {
     if (isTuiAgent(harnessSwitch.selectedAgent)) {
       onSelectPane(harnessSwitch.selectedAgent)
     }
   }
-  // Any pane change (rail, search pick, Cancel) remounts the input empty; the query clears with it.
-  const [searchQuery, setSearchQuery] = usePaneSearchQuery(currentPaneAgent)
   const selectRailAgent = (next: TuiAgent) => {
     if (showPane(next)) {
       commitHarnessRailPick(next, harnessSwitch, chatEntries, onNotePick, refused)

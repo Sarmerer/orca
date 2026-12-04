@@ -85,7 +85,9 @@ export function opensOnSessionList(pending: boolean, entry: AgentPickerEntry | n
 export function useSessionListChoice(
   pane: string | null,
   pending: boolean,
-  entry: AgentPickerEntry | null
+  entry: AgentPickerEntry | null,
+  /** A query is typed: the catalog list keeps it until it clears. */
+  typing = false
 ): boolean {
   const [choice, setChoice] = useState(() => ({
     pane,
@@ -97,7 +99,7 @@ export function useSessionListChoice(
     return next.session
   }
   // Once the pane shows the session list (an update noticed after opening too), it keeps it.
-  if (!choice.session && pending) {
+  if (!choice.session && pending && !typing) {
     setChoice({ pane, session: true })
     return true
   }
