@@ -300,9 +300,10 @@ async function attemptAutoContinue(
     if (error instanceof RestartContinuationSupersededError) {
       return 'superseded'
     }
-    if (!(error instanceof FenceChangedError)) {
-      console.warn('[orchestration] antigravity worker auto-continue failed', sessionId, error)
+    if (error instanceof FenceChangedError) {
+      return isLiveChat() ? 'refused' : 'superseded'
     }
-    return 'refused'
+    console.warn('[orchestration] antigravity worker auto-continue failed', sessionId, error)
+    return 'superseded'
   }
 }

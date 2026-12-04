@@ -748,13 +748,13 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     expect(preparedSql.filter((sql) => sql.includes('COUNT(*)'))).toEqual([])
     const waitingQueries = preparedSql.filter((sql) => sql.includes("card.state='waiting'"))
     expect(waitingQueries).toHaveLength(1)
-    if (!upgradedV2) {
-      const waitingPlan = realPrepare(`EXPLAIN QUERY PLAN ${waitingQueries[0]!}`)
-        .all(1_700_000_000_000, SESSION, EPOCH)
-        .map((r) => String(r.detail))
-        .join(' | ')
-      expect(waitingPlan).toContain('USING INDEX journal_queue_waiting')
-    }
+    const waitingPlan = realPrepare(`EXPLAIN QUERY PLAN ${waitingQueries[0]!}`)
+      .all(1_700_000_000_000, SESSION, EPOCH)
+      .map((r) => String(r.detail))
+      .join(' | ')
+    expect(waitingPlan).toContain(
+      upgradedV2 ? 'USING INDEX journal_queue_order' : 'USING INDEX journal_queue_waiting'
+    )
     realPrepare('DELETE FROM journal_edit_leases WHERE session_id=? AND epoch=?').run(
       SESSION,
       EPOCH

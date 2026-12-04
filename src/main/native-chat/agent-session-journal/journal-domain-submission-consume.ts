@@ -90,7 +90,7 @@ export function nextJournalDomainQueueCard(
       }
       FROM journal_queue_cards AS card
       WHERE card.session_id=? AND card.epoch=?
-        AND ${selection.waitingOnly ? "card.state='waiting'" : "card.state IN ('waiting','returned')"}
+        AND card.state IN ('waiting','returned')${selection.waitingOnly ? " AND card.state='waiting'" : ''}
         ${after ? 'AND (card.position,card.message_id)>(?,?)' : ''}
       ORDER BY card.position,card.message_id LIMIT 64`)
       .all(
