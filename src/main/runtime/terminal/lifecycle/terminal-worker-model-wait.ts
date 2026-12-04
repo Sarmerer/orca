@@ -4,7 +4,6 @@ import { hasExplicitIdleTitle } from '../wait/tui-idle-evidence'
 import {
   claudeCompactingOnScreen,
   claudeReplyScreen,
-  claudeToolClockAdvanced,
   claudeToolRunsOnScreen,
   claudeTurnDoneOnScreen
 } from '../wait/claude-model-wait-screen'
@@ -37,49 +36,34 @@ export abstract class RuntimeTerminalWorkerModelWait extends RuntimePtyExitWorke
     if (!handle || !ptyId || !this.modelWaitTarget(handle, paneKey)) {
       return false
     }
-    if (wait.endedOnScreen) {
-      const pty = this.ptysById.get(ptyId)
-      const freshIdleTitle =
-        pty && (pty.lastOscTitleEpochMs ?? 0) >= wait.since && hasExplicitIdleTitle(pty)
-      const screen = freshIdleTitle ? null : this.readLiveTerminalLogicalScreenLines(ptyId)
-      if (
-        wait.stillWaiting() &&
-        (freshIdleTitle || (screen && claudeTurnDoneOnScreen(screen, { logical: true })))
-      ) {
-        this.clearObservedTerminalStall(handle, paneKey, wait)
-        wait.endedOnScreen()
-      }
-      return true
-    }
     // Streaming only if both looks saw the reply grow: one redraw (Claude restarting a stalled
     // request redraws its status) changes the screen once, a reply keeps changing it.
     const looks: (readonly string[] | null)[] = [this.readLiveTerminalLogicalScreenLines(ptyId)]
     for (let look = 1; look < 3; look++) {
       await new Promise((resolve) => setTimeout(resolve, SCREEN_RECHECK_MS))
-      if (!wait.stillWaiting()) {
-        return true
-      }
       looks.push(this.readLiveTerminalLogicalScreenLines(ptyId))
     }
     const [first, middle, after] = looks
     // An unreadable screen (a pending hydration) proves nothing either way: look again next time.
-    if (!first || !middle || !after) {
+    if (!first || !middle || !after || !wait.stillWaiting()) {
       return true
     }
     if (grew(first, middle) && grew(middle, after)) {
       this.clearObservedTerminalStall(handle, paneKey, wait)
       return true
     }
-    if (claudeTurnDoneOnScreen(after, { logical: true })) {
+    const pty = wait.endedOnScreen ? this.ptysById.get(ptyId) : undefined
+    const idleAfterWait =
+      wait.endedOnScreen &&
+      pty &&
+      (pty.lastOscTitleEpochMs ?? 0) >= wait.since &&
+      hasExplicitIdleTitle(pty)
+    if (idleAfterWait || claudeTurnDoneOnScreen(after, { logical: true })) {
       this.clearObservedTerminalStall(handle, paneKey, wait)
+      wait.endedOnScreen?.()
       return true
     }
-    if (
-      wait.toolMaybeOpen &&
-      (wait.requireToolProgress
-        ? claudeToolClockAdvanced(middle, after)
-        : claudeToolRunsOnScreen(after))
-    ) {
+    if (wait.toolMaybeOpen && claudeToolRunsOnScreen(after)) {
       this.clearObservedTerminalStall(handle, paneKey, wait, true)
       return true
     }

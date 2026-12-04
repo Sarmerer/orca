@@ -1,6 +1,5 @@
 import type { AgentHookEventPayload } from '../../../shared/agent-hook-listener/listener-event'
 import type { AgentHookSource } from '../../../shared/agent-hook-listener/transport/agent-hook-relay'
-import { CLAUDE_LATE_PROMPT_SUBMIT_EVENT } from '../../../shared/agent-hook-listener/providers/claude/lifecycle/claude-prompt-turn-order'
 import { PaneTimers } from './program-status/pane-timers'
 import { AgentHookServerIngestNormalization } from './server-ingest-normalization'
 import type {
@@ -20,8 +19,6 @@ type ModelWaitHookEvent = Pick<
   | 'hostTurnRevision'
   | 'opensTurn'
   | 'connectionId'
-  | 'payload'
-  | 'providerSessionOnly'
 >
 
 /** Model time, the stopwatch Claude's hooks can keep: a turn is open, no lead tool runs, no one is asked. */
@@ -31,8 +28,6 @@ export type TerminalModelWait = {
   turnKey: string
   /** The screen can confirm a running tool when the hook history is incomplete. */
   toolMaybeOpen: boolean
-  /** Recovered tool markers must show live progress before they extend the wait. */
-  requireToolProgress?: boolean
   /** False once a hook moved the stopwatch, or the turn ended, after this look began. */
   stillWaiting: () => boolean
   /** The screen shows a tool running: model time can only start after it. */
@@ -69,18 +64,15 @@ type PaneModelWait = {
     generation: number
     promptId?: string
     turnRevision?: string
-    retiredPrompts: readonly string[]
     // A reconnect's newest cached row is only a partial view of the tools in this turn.
     toolHistoryIncomplete: boolean
+    replayedTool?: 'started' | 'ended'
     needsQuietScreen: boolean
-    pausedOnReplay?: boolean
-    replayedRest?: boolean
   }
 }
 
 const TURN_ENDS = new Set(['Stop', 'StopFailure', 'SessionEnd'])
 const TOOL_ENDS = new Set(['PostToolUse', 'PostToolUseFailure'])
-const RETAINED_PROMPTS = 16
 
 /** Terminal Claude's model time, from its own hooks: every hook restarts one pane timer. When it
  *  runs out while the pane's row is working and no lead tool is open, the terminal lifecycle reads
@@ -132,77 +124,53 @@ export abstract class AgentHookServerModelWait extends AgentHookServerIngestNorm
     const name = event.hookEventName
     const session = event.providerSession?.id
     const wait = this.modelWaits.get(paneKey)
-    if (event.toolAgentId !== undefined || !session || event.providerSessionOnly) {
+    if (event.toolAgentId !== undefined || !session) {
       return
     }
     if (!wait) {
-      // The cache may only have the latest tool hook of a turn that started during the outage.
+      // A spooled prompt can be the first evidence of a turn which never replies.
       if (
-        event.payload.state === 'working' &&
-        event.payload.workingMode !== 'monitoring' &&
+        name === 'UserPromptSubmit' &&
         (!previous ||
-          (previous.payload.state === 'working' && previous.isReplay !== true) ||
-          (previous.payload.state !== 'working' &&
-            (previous.providerSession?.id !== session ||
-              (event.providerPromptId !== undefined
-                ? previous.providerPromptId !== event.providerPromptId ||
-                  previous.payload.state === 'waiting'
-                : name === 'UserPromptSubmit'))))
+          (event.providerPromptId !== undefined &&
+            previous.providerPromptId !== undefined &&
+            previous.providerPromptId !== event.providerPromptId &&
+            previous.providerSession?.id === session &&
+            previous.payload.state === 'done'))
       ) {
         const started = this.startModelWait(paneKey, Date.now())
         started.session = session
         started.relay = this.relayTurn(event.connectionId, event)
-        started.relay.toolHistoryIncomplete = true
-        started.relay.needsQuietScreen = name !== 'UserPromptSubmit'
-        started.transcriptPath = event.providerSession?.transcriptPath
       }
       return
     }
     const relay = wait.relay
-    if (!relay || !this.replayMatchesWait(wait, event)) {
+    if (!relay || relay.connectionId !== event.connectionId || wait.session !== session) {
       return
     }
-    if (event.payload.state !== 'working' || event.payload.workingMode === 'monitoring') {
-      if (!relay.replayedRest) {
-        relay.replayedRest = true
-        wait.revision++
-      }
+    // A relay restart can remint its revision. Claude's own prompt ID survives that restart.
+    const sameTurn =
+      relay.promptId !== undefined || event.providerPromptId !== undefined
+        ? relay.promptId === event.providerPromptId
+        : relay.turnRevision !== undefined && relay.turnRevision === event.hostTurnRevision
+    if (!sameTurn) {
       return
     }
-    if (relay.pausedOnReplay) {
-      relay.pausedOnReplay = false
+    if (name === 'PreToolUse' && event.toolUseId && relay.replayedTool === undefined) {
+      relay.replayedTool = 'started'
+    } else if (
+      ((TOOL_ENDS.has(name) && event.toolUseId) || name === 'PostToolBatch') &&
+      relay.replayedTool !== 'ended'
+    ) {
+      relay.replayedTool = 'ended'
+    } else {
+      return
+    }
+    if (!relay.toolHistoryIncomplete) {
+      relay.toolHistoryIncomplete = true
       relay.needsQuietScreen = true
-      this.startModelWait(paneKey, Date.now())
     }
-    if (relay.toolHistoryIncomplete) {
-      return
-    }
-    if (
-      name !== 'PostToolBatch' &&
-      (!event.toolUseId || (name !== 'PreToolUse' && !TOOL_ENDS.has(name)))
-    ) {
-      return
-    }
-    relay.toolHistoryIncomplete = true
-    relay.needsQuietScreen = true
     wait.revision++
-  }
-
-  private replayMatchesWait(wait: PaneModelWait, event: ModelWaitHookEvent): boolean {
-    const relay = wait.relay
-    if (
-      !relay ||
-      !wait.session ||
-      event.toolAgentId !== undefined ||
-      event.providerSession?.id !== wait.session ||
-      event.connectionId !== relay.connectionId
-    ) {
-      return false
-    }
-    // Claude's prompt ID survives a relay restart. A relay's own revision only matches exactly.
-    return relay.promptId !== undefined || event.providerPromptId !== undefined
-      ? relay.promptId === event.providerPromptId
-      : relay.turnRevision !== undefined && relay.turnRevision === event.hostTurnRevision
   }
 
   protected observeModelWaitHook(event: ModelWaitHookEvent, name: string): void {
@@ -229,20 +197,11 @@ export abstract class AgentHookServerModelWait extends AgentHookServerIngestNorm
     const confirmsReplayedPrompt =
       event.providerPromptId !== undefined &&
       previous?.isReplay === true &&
-      previous.connectionId === connection &&
       previous.hookEventName === 'UserPromptSubmit' &&
       previous.providerSession?.id === session &&
       previous.providerPromptId === event.providerPromptId
-    if (lead && differentPrompt && event.providerPromptId && !sessionChanged) {
-      const late = relay?.retiredPrompts.includes(event.providerPromptId) === true
-      // The first event on a replacement link can be a delayed completion from an older turn.
-      const freshStart =
-        opensTurn ||
-        confirmsReplayedPrompt ||
-        (relayChanged && (name === 'PreToolUse' || name === CLAUDE_LATE_PROMPT_SUBMIT_EVENT))
-      if (late || !freshStart) {
-        return
-      }
+    if (lead && differentPrompt && !opensTurn && !relayChanged && !confirmsReplayedPrompt) {
+      return
     }
     if (lead && TURN_ENDS.has(name)) {
       this.endModelWait(paneKey)
@@ -271,26 +230,10 @@ export abstract class AgentHookServerModelWait extends AgentHookServerIngestNorm
     }
     if (lead && connection) {
       const nextRelay = this.relayTurn(connection, event)
-      if (relay && relay.connectionId === connection && !sessionChanged) {
-        nextRelay.retiredPrompts = relay.retiredPrompts
-        if (newTurn) {
-          if (differentPrompt && relay.promptId) {
-            nextRelay.retiredPrompts = [...relay.retiredPrompts, relay.promptId].slice(
-              -RETAINED_PROMPTS
-            )
-          }
-        } else {
-          nextRelay.promptId ??= relay.promptId
-          nextRelay.turnRevision ??= relay.turnRevision
-          nextRelay.toolHistoryIncomplete = relay.toolHistoryIncomplete || relayChanged
-        }
-      } else if (
-        !current &&
-        previous?.providerSession?.id === session &&
-        previous?.providerPromptId &&
-        previous.providerPromptId !== nextRelay.promptId
-      ) {
-        nextRelay.retiredPrompts = [previous.providerPromptId]
+      if (relay && relay.connectionId === connection && !newTurn) {
+        nextRelay.promptId ??= relay.promptId
+        nextRelay.turnRevision ??= relay.turnRevision
+        nextRelay.toolHistoryIncomplete = relay.toolHistoryIncomplete || relayChanged
       }
       wait.relay = nextRelay
     } else if (lead) {
@@ -306,10 +249,9 @@ export abstract class AgentHookServerModelWait extends AgentHookServerIngestNorm
       }
     } else if (lead && name === 'PostToolBatch') {
       wait.tools.clear()
+      this.batchingPanes.add(paneKey)
       if (wait.relay) {
         wait.relay.toolHistoryIncomplete = false
-      } else {
-        this.batchingPanes.add(paneKey)
       }
     }
   }
@@ -323,7 +265,6 @@ export abstract class AgentHookServerModelWait extends AgentHookServerIngestNorm
       generation: this.relaySessions.generation(connectionId),
       promptId: event.providerPromptId,
       turnRevision: event.hostTurnRevision,
-      retiredPrompts: [],
       toolHistoryIncomplete: false,
       needsQuietScreen: false
     }
@@ -446,58 +387,41 @@ export abstract class AgentHookServerModelWait extends AgentHookServerIngestNorm
     // A background task keeps the row working (monitoring) after the lead's turn is done.
     const row = this.state.lastStatusByPaneKey.get(paneKey)
     const status = row?.payload
-    const relay = wait.relay
     const atRest = status?.state !== 'working' || status.workingMode === 'monitoring'
-    const cachedRest = atRest && relay && row?.isReplay === true
-    const restForCurrentWait =
-      cachedRest &&
-      (this.replayMatchesWait(wait, row) ||
-        (row.providerPromptId === undefined &&
-          relay.promptId === undefined &&
-          row.connectionId === relay.connectionId &&
-          row.providerSession?.id === wait.session &&
-          row.toolAgentId === undefined))
-    if (atRest && !cachedRest) {
+    const needsEndConfirmation =
+      wait.relay !== undefined &&
+      row?.isReplay === true &&
+      atRest
+    if (atRest && !needsEndConfirmation) {
       return this.endModelWait(paneKey)
     }
-    if (restForCurrentWait && status?.state === 'waiting') {
-      // A replay can restore a pending question. Its answer, or another live hook, rearms the wait.
-      if (wait.clearStall === undefined) {
-        return this.endModelWait(paneKey)
-      }
-      if (relay) {
-        relay.pausedOnReplay = true
-      }
-      return
-    }
-    const needsEndConfirmation = restForCurrentWait && wait.clearStall !== undefined
-    if (restForCurrentWait && !needsEndConfirmation) {
-      return this.endModelWait(paneKey)
-    }
+    const relay = wait.relay
     const generation = relay ? this.relaySessions.generation(relay.connectionId) : undefined
-    const hasTool = wait.tools.size > 0
-    if (relay && (relay.generation !== generation || hasTool) && !relay.toolHistoryIncomplete) {
+    if (relay && relay.generation !== generation && !relay.toolHistoryIncomplete) {
       relay.toolHistoryIncomplete = true
       relay.needsQuietScreen = true
     }
-    if (hasTool && !relay && this.batchingPanes.has(paneKey)) {
+    if (
+      wait.tools.size > 0 &&
+      this.batchingPanes.has(paneKey) &&
+      !needsEndConfirmation &&
+      !relay?.toolHistoryIncomplete
+    ) {
       rearm(TERMINAL_MODEL_WAIT_MS)
       return
     }
-    const incomplete = relay?.toolHistoryIncomplete === true
     const { since, revision } = wait
     const sameObservation = () =>
       this.modelWaits.get(paneKey) === wait &&
       wait.revision === revision &&
-      (!relay || incomplete || this.relaySessions.generation(relay.connectionId) === generation)
+      (!relay || this.relaySessions.generation(relay.connectionId) === generation)
     const stillWaiting = () => sameObservation() && wait.since === since
     const check = this.terminalPaneLifecycle?.modelWaitElapsed
     const keep = check
       ? await check(paneKey, {
           since,
           turnKey: wait.turnKey,
-          toolMaybeOpen: hasTool || incomplete,
-          requireToolProgress: incomplete,
+          toolMaybeOpen: wait.tools.size > 0 || relay?.toolHistoryIncomplete === true,
           stillWaiting,
           toolSeenRunning: (runningTool) => {
             clearWaitStall(wait)
@@ -538,8 +462,8 @@ export abstract class AgentHookServerModelWait extends AgentHookServerIngestNorm
     }
     // No worker on the pane: nothing to tell anyone until its next hook.
     if (!sameObservation()) {
-      // Invalidation without a live hook still leaves one normal timer, never a tight retry loop.
-      rearm(TERMINAL_MODEL_WAIT_MS)
+      // A replay or reconnect can invalidate a screen read without arming a replacement timer.
+      rearm(Math.max(0, wait.since + TERMINAL_MODEL_WAIT_MS - Date.now()))
     } else if (keep) {
       rearm(TERMINAL_MODEL_WAIT_MS)
     } else {
