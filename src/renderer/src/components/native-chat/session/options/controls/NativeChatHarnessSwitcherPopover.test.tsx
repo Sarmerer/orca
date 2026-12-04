@@ -612,5 +612,7 @@ it("waits on a picked agent not listed yet rather than show the running agent's 
   )
   expect(commits.every((rows) => rows === '')).toBe(true)
   expect(screen.queryByPlaceholderText('Search Claude models…')).toBeNull()
-  expect(screen.getByRole('tab', { name: 'Claude' })).toBeTruthy()
+  // Agents are read without it: the pane says so, and the rail stays in the Tab order.
+  expect(screen.getByText(/Codex isn't available here/)).toBeTruthy()
+  expect(screen.getByRole('tab', { name: 'Claude' }).tabIndex).toBe(0)
 })

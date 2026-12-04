@@ -24,6 +24,7 @@ import { sayNativeChatSessionOptionTranslated as say } from './native-chat-sessi
 import { NativeChatModelCombobox } from './NativeChatModelCombobox'
 import { NativeChatHarnessAgentModelPane } from './NativeChatHarnessAgentModelPane'
 import { HarnessPendingSwitchNotice } from './HarnessPendingSwitchNotice'
+import { HarnessPaneStatus } from './HarnessPaneStatus'
 import { AgentPickerLoadingFrame } from '../../../../agent/AgentPickerLoadingFrame'
 import { NativeChatSessionOptionRows } from './NativeChatSessionOptionRows'
 import { NativeChatSessionOptionWriteGroup } from './NativeChatSessionOptionWriteGroup'
@@ -234,8 +235,10 @@ function HarnessSwitcherBody({
   const bodyHeight = hasRail ? SWITCHER_BODY_HEIGHT : undefined
   const frame = (pane: ReactNode): ReactNode => (hasRail ? railPane.frame(pane) : pane)
   // Only another agent's pane waits on its models; the rail stays, so the running agent is a click away.
-  // A picked agent not listed yet waits too, rather than show the running agent's controls under it.
-  const paneLoading = opening !== 'ready' || (!paneEntry && !showingLiveActive)
+  // A picked agent not listed yet waits too, rather than show the running agent's controls under it;
+  // once agents are read without it, the pane says so and the pick stays.
+  const pickUnlisted = !paneEntry && !showingLiveActive
+  const paneLoading = opening !== 'ready' || (pickUnlisted && Boolean(pending))
   if (paneLoading && !hasRail) {
     return <AgentPickerLoadingFrame height={SWITCHER_BODY_HEIGHT} hidden={opening === 'hidden'} />
   }
@@ -260,15 +263,12 @@ function HarnessSwitcherBody({
           paneRef={railPane.paneRef}
         />
       ) : null}
-      {paneLoading ? (
+      {pickUnlisted || paneLoading ? (
         frame(
-          <div
-            role="status"
-            aria-busy
-            className="flex h-9 items-center px-2.5 text-xs text-muted-foreground"
-          >
-            {t('agentPicker.catalogLoading', 'Loading models…')}
-          </div>
+          <HarnessPaneStatus
+            unavailable={pickUnlisted && !paneLoading}
+            agent={currentPaneAgent ?? ''}
+          />
         )
       ) : !paneEntry || liveFromSession ? (
         <>

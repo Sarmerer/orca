@@ -218,6 +218,8 @@ function AgentPickerAgentList({
   onLeaveUp
 }: AgentPickerAgentRailProps) {
   const t = useTranslate()
+  // Why: with the shown pane's agent off the rail, the first tab keeps the rail in the Tab order.
+  const noneSelected = pane !== null && !entries.some((entry) => entry.agent === pane)
   return (
     <div
       ref={bindAgentRailScroll}
@@ -274,6 +276,7 @@ function AgentPickerAgentList({
             <AgentPickerRailTab
               label={blankTerminal.label}
               selected={pane === null}
+              tabStop={noneSelected}
               onClick={blankTerminal.onSelect}
             >
               <SquareTerminal className="size-[18px]" />
@@ -282,7 +285,7 @@ function AgentPickerAgentList({
           <div aria-hidden className="mx-2 my-1 h-px shrink-0 bg-border" />
         </>
       ) : null}
-      {entries.map((entry) => {
+      {entries.map((entry, index) => {
         const missing = entry.surfaces.length === 0
         const matched = matchingAgents?.includes(entry.agent) ?? false
         return (
@@ -294,6 +297,7 @@ function AgentPickerAgentList({
             <AgentPickerRailTab
               label={entry.label}
               selected={entry.agent === pane}
+              tabStop={noneSelected && !blankTerminal && index === 0}
               missing={missing}
               dimmed={Boolean(matchingAgents?.length) && !matched}
               matched={matched}
@@ -311,6 +315,7 @@ function AgentPickerAgentList({
 function AgentPickerRailTab({
   label,
   selected,
+  tabStop,
   missing,
   dimmed,
   matched,
@@ -320,6 +325,8 @@ function AgentPickerRailTab({
 }: ComponentProps<'button'> & {
   label: string
   selected: boolean
+  /** The rail's Tab stop when no tab is selected. */
+  tabStop?: boolean
   missing?: boolean
   dimmed?: boolean
   matched?: boolean
@@ -334,7 +341,7 @@ function AgentPickerRailTab({
           {...trigger}
           type="button"
           role="tab"
-          tabIndex={selected ? 0 : -1}
+          tabIndex={selected || tabStop ? 0 : -1}
           aria-selected={selected}
           aria-label={label}
           data-dim={dimmed || undefined}
