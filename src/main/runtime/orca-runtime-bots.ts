@@ -201,7 +201,8 @@ export abstract class OrcaRuntimeWithBots extends OrcaRuntimeWithLinearCommands 
     store: () => this.store,
     // Closed items also go to each bot's memory/journal/.
     notify: (scope) => this.botJournal(scope),
-    sendMail: (mail) => this.botSessions.sendItemMail(mail)
+    sendMail: (mail) => this.botSessions.sendItemMail(mail),
+    updateBot: (botId, edit) => this.bots.update(botId, edit)
   })
 
   protected override structuredMailReportItem = botItemOfReport(this.botItems)

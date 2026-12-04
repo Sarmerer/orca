@@ -44,6 +44,7 @@ import { normalizeBotSidebarView } from '../../../../shared/bots/bot-sidebar-vie
 import { OWNER_ACTS_FOR } from '../../../../shared/bots/bot-acts-for'
 import { orcaSignInServer } from '../../../bots/orca-sign-in-server'
 import { refuseUnsavedFolderDrafts } from '../../repositories/folder-workspace-deletion'
+import { botForClient } from '../../../bots/bot-host-only-fields'
 
 async function updateBot(params: BotUpdateParams, context: RpcContext) {
   if (params.updates.slackMirror !== undefined) {
@@ -84,7 +85,7 @@ async function updateBot(params: BotUpdateParams, context: RpcContext) {
       deviceId: context.pairedDeviceId ?? null
     })
   }
-  return { bot }
+  return { bot: botForClient(bot) }
 }
 
 /** New Home Chat: from Orca, a script, or the bot's own Home Chat, whatever started its turn. */
@@ -118,6 +119,8 @@ export const BOT_METHODS = [
     // can't reach Orca Cloud, refused (connectorMessage says why), or ok; absent without Orca Cloud.
     // signInServer: this host's name when it is a headless server, whose signed-out copy names it;
     // null with a window (an older host omits it, so the CLI can't tell which).
+    // itemsWatermark: its bots' read cursors stop below their oldest unread Needs you item, and its
+    // bots.items.owner.opened takes readAll; an older host's visit reads everything.
     handler: async (_params, { runtime }) => {
       const webhooks = runtime.getWebhooks()
       const listing = runtime.bots.listing()
@@ -125,10 +128,12 @@ export const BOT_METHODS = [
       return {
         ...listing,
         // An empty map, not an absent one, says this host keeps item marks: clients tell it from an older host.
+        // Which client calls the host applied last stays on the host.
         bots: listing.bots.map((bot) => ({
-          ...bot,
+          ...botForClient(bot),
           itemActivityMarks: bot.itemActivityMarks ?? {}
         })),
+        itemsWatermark: true,
         // The host's Bot options, so a phone lists its bots as this sidebar does.
         botSidebarView: normalizeBotSidebarView(runtime.getUIState().botSidebarView),
         ...(listing.bots.length > 0 ? await listedBotsFacts(runtime) : {}),
@@ -217,11 +222,13 @@ export const BOT_METHODS = [
     permission: 'workspace',
     params: BotAvatarUpload,
     handler: async (params, { runtime }) => ({
-      bot: await runtime.bots.setAvatarImage(
-        params.botId,
-        Buffer.from(params.png, 'base64'),
-        params.expectedAvatarRevision,
-        params.expectedAvatarEpoch
+      bot: botForClient(
+        await runtime.bots.setAvatarImage(
+          params.botId,
+          Buffer.from(params.png, 'base64'),
+          params.expectedAvatarRevision,
+          params.expectedAvatarEpoch
+        )
       )
     })
   }),
@@ -274,6 +281,7 @@ export const BOT_METHODS = [
         await forgetDeletedBotTools(runtime, bot)
       }
       const deleted = await runtime.bots.delete(params)
+      runtime.botItems.reads.botDeleted(params.botId)
       if (bot) {
         releaseDeletedBotLinks(runtime, bot)
         await composioBotsOf(runtime).forget(bot.id)
