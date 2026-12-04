@@ -1,5 +1,6 @@
 mod canary;
 mod filter;
+mod measure_claude_history;
 #[cfg(target_os = "linux")]
 mod linux_inotify;
 #[cfg(target_os = "macos")]
@@ -19,6 +20,13 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("[orca-sidecar] fatal: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("measure-claude-history") => match measure_claude_history::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("[orca-sidecar] history measurement: {err}");
                 ExitCode::FAILURE
             }
         },

@@ -59,7 +59,7 @@ export class ClaudeProfileRouter {
   readonly pointerPath: string
   private readonly setups = new Map<string, Promise<ClaudeProfileSetupReport>>()
   private env: NodeJS.ProcessEnv
-  private readonly envReady: Promise<unknown>
+  readonly envReady: Promise<unknown>
   private envResolved: boolean
   constructor(
     private readonly args: {
@@ -207,6 +207,7 @@ export class ClaudeProfileRouter {
 
   /** Wait for setup before deleting so it cannot recreate the folder. */
   async removeAccount(accountId: string, deleteRetainedHistory: boolean): Promise<void> {
+    await this.envReady
     await this.setups.get(accountId)?.catch(() => {})
     const options = { deleteRetainedHistory, sharedHome: this.systemDefaultHome() }
     await removeClaudeAccountFolder(this.args.dataRoot, accountId, options)

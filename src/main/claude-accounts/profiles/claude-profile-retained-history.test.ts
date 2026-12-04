@@ -15,8 +15,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type * as FsPromises from 'node:fs/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { installFakeAppEnvironment } from '../../../../config/scripts/test-runtime/environment/vitest-host-ports-setup'
+import { getDefaultSettings } from '../../../shared/orca-profiles/constants'
 import { reconcileClaudeAgentViewConfig } from '../../claude/agent-view/agent-view-config'
 import * as agentView from '../../claude/agent-view/agent-view-service'
+import * as loginShellEnvironment from '../../startup/shell-environment/login-shell-environment'
 import {
   GUEST_MEASURE_HISTORY_SCRIPT,
   GUEST_REMOVE_KEEPING_HISTORY_SCRIPT,
@@ -24,6 +27,7 @@ import {
   removeClaudeProfileFolder
 } from './claude-profile-retained-history'
 import { removeClaudeAccountFolder } from '../sign-in/claude-account-folder'
+import { ClaudeRuntimeAuthService } from '../runtime-auth-service'
 import { listClaudeProfileHomesAsync } from './claude-profile-homes'
 import { ClaudeProfileRouter } from './routing/claude-profile-router'
 
@@ -33,6 +37,11 @@ vi.mock('../../macos-keychain/generic-password', async (importOriginal) => ({
     throw new Error('No fixture Keychain item')
   }
 }))
+
+vi.mock('../../startup/shell-environment/login-shell-environment', async (importOriginal) => {
+  const actual = await importOriginal<typeof loginShellEnvironment>()
+  return { ...actual, resolveLoginShellEnvironment: vi.fn(actual.resolveLoginShellEnvironment) }
+})
 
 // Runs a change right after a chosen directory is listed, as a concurrent writer would.
 const afterListing = vi.hoisted(() => new Map<string, () => void>())
@@ -53,6 +62,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 const roots: string[] = []
 afterEach(() => {
   afterListing.clear()
+  vi.unstubAllEnvs()
   for (const root of roots.splice(0)) {
     rmSync(root, { recursive: true, force: true })
   }
@@ -265,6 +275,36 @@ describe('Claude account retained history', () => {
       sharedHome: g.systemDefault
     })
     expect(readFileSync(join(g.home, 'history.jsonl'), 'utf8')).toBe('mine\n')
+  })
+
+  it.each(['measurement', 'removal'])('uses the resolved shared home for %s', async (action) => {
+    const f = fixture()
+    rmSync(join(f.home, 'history.jsonl'))
+    linkPromptHistory(f.systemDefault, f.home)
+    const environment = Promise.withResolvers<NodeJS.ProcessEnv>()
+    vi.mocked(loginShellEnvironment.resolveLoginShellEnvironment).mockReturnValueOnce(
+      environment.promise
+    )
+    vi.stubEnv('CLAUDE_CONFIG_DIR', join(f.root, 'unresolved'))
+    installFakeAppEnvironment({ getPath: () => dirname(dirname(f.folder)) })
+    const service = new ClaudeRuntimeAuthService({
+      getSettings: () => getDefaultSettings(f.root)
+    })
+    const target = { runtime: 'host' } as const
+    const operation =
+      action === 'measurement'
+        ? service.measureAccountRetainedHistory('a', target, new AbortController().signal)
+        : service.removeAccountFolder('a', target, { deleteRetainedHistory: false })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    environment.resolve({ CLAUDE_CONFIG_DIR: f.systemDefault })
+
+    if (action === 'measurement') {
+      await expect(operation).resolves.toBe(22)
+    } else {
+      await operation
+      expect(existsSync(join(f.home, 'history.jsonl'))).toBe(false)
+    }
+    expect(readFileSync(join(f.systemDefault, 'history.jsonl'), 'utf8')).toBe('shared prompts\n')
   })
 
   it('removes the whole folder when the history it kept holds nothing', async () => {

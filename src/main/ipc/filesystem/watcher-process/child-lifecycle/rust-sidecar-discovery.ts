@@ -66,7 +66,7 @@ export function rustSidecarCandidates(
   ]
 }
 
-function startRustSidecarProbe(): Promise<string | null> {
+export function probeBundledRustSidecarPath(): Promise<string | null> {
   if (rustSidecarProbePromise) {
     return rustSidecarProbePromise
   }
@@ -104,7 +104,7 @@ export function waitForRustSidecarBeforeLaunch<T>(
   ) {
     return null
   }
-  const probe = startRustSidecarProbe()
+  const probe = probeBundledRustSidecarPath()
   const signals = [options?.signal, options?.disposeSignal].filter(
     (s): s is AbortSignal => s !== undefined
   )
@@ -140,11 +140,11 @@ export function awaitRustSidecarProbe(): Promise<string | null> {
   if (process.env.ORCA_SIDECAR_BIN) {
     return Promise.resolve(process.env.ORCA_SIDECAR_BIN)
   }
-  return startRustSidecarProbe()
+  return probeBundledRustSidecarPath()
 }
 
 if (isRustSidecarEnabled()) {
-  void startRustSidecarProbe()
+  void probeBundledRustSidecarPath()
 }
 
 export function resolveRustSidecarPath(allowRustSidecar: boolean): string | null {
@@ -154,6 +154,6 @@ export function resolveRustSidecarPath(allowRustSidecar: boolean): string | null
   if (process.env.ORCA_SIDECAR_BIN) {
     return process.env.ORCA_SIDECAR_BIN
   }
-  startRustSidecarProbe()
+  probeBundledRustSidecarPath()
   return probedRustSidecarPath
 }

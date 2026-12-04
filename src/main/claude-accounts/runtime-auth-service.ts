@@ -165,14 +165,16 @@ export class ClaudeRuntimeAuthService {
         )
         return runKeyedSerializedOperation(this.measurementRuns, key, async () => {
           throwIfSignalAborted(signal)
-          return wsl
-            ? wsl.router.measureRetainedHistory(wsl.distro, accountId, signal)
-            : measureClaudeAccountRetainedHistory(
-                this.dataRoot,
-                accountId,
-                this.router.systemDefaultHome(),
-                signal
-              )
+          if (wsl) {
+            return wsl.router.measureRetainedHistory(wsl.distro, accountId, signal)
+          }
+          await waitForPromiseWithSignal(this.router.envReady, signal)
+          return measureClaudeAccountRetainedHistory(
+            this.dataRoot,
+            accountId,
+            this.router.systemDefaultHome(),
+            signal
+          )
         })
       }, consumer)
       return await waitForPromiseWithSignal(read, consumer)

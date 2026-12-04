@@ -13,6 +13,7 @@ import { scanWorkspaceSpaceEntryTree } from '../../../shared/workspace-disk-spac
 import { MERGE_PENDING_SUFFIX, removeDirectoryLink } from '../../filesystem/merged-directory-link'
 import { CLAUDE_PROFILE_HISTORY_DIRS } from './setup/claude-profile-history'
 import { fileIdentity } from './setup/claude-profile-prompt-history'
+import { measureWindowsClaudeHistory } from './windows-claude-retained-history'
 
 const PROMPT_HISTORY = 'history.jsonl'
 // Set-aside prompt history: pending drains (`-N` generations, `.offset` cursors) and replaced copies.
@@ -113,6 +114,19 @@ export async function measureRetainedClaudeHistory(
   const home = join(folder, 'home')
   if (!(await isRealDirectory(folder)) || !(await isRealDirectory(home))) {
     return 0
+  }
+  if (process.platform === 'win32') {
+    return measureWindowsClaudeHistory(
+      home,
+      {
+        historyDirs: HISTORY_DIRS,
+        pendingSuffix: MERGE_PENDING_SUFFIX,
+        asidePrefixes: PROMPT_HISTORY_ASIDE,
+        promptHistory: PROMPT_HISTORY,
+        linkedPromptHistory: await isLinkedPromptHistory(home, sharedHome)
+      },
+      signal
+    )
   }
   const retained = await retainedHistoryFilter(home, sharedHome)
   let bytes = 0
