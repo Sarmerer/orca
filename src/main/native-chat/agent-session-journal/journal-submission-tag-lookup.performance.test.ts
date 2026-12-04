@@ -499,6 +499,18 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     expect(elig.work.owesAnySend()).toBe(false)
     expect(elig.prompts).toEqual([])
     expect(elig.pending).toBeUndefined()
+    // Pending-only unsettled query pins journal_submission_sending so recovered unknowns never enter the index scan.
+    const pendingPlan = realPrepare(
+      `EXPLAIN QUERY PLAN
+       SELECT message_id,ordinal,payload_json FROM journal_submission_attempts
+       INDEXED BY journal_submission_sending
+       WHERE session_id=? AND epoch=? AND current=1 AND dispatch_state='pending'
+         AND (ordinal,message_id)>(?,?) ORDER BY ordinal,message_id LIMIT ?`
+    )
+      .all(SESSION, EPOCH, -1, '', 128)
+      .map((row) => String(row.detail ?? ''))
+      .join('\n')
+    expect(pendingPlan).toContain('USING INDEX journal_submission_sending')
     // Only the single turn row is inspected; all 200 recovered unknown rows ('NOT_VALID_JSON') are skipped.
     expect(eligScope.work.rows).toBe(1)
 

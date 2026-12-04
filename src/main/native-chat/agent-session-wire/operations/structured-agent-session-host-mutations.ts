@@ -81,7 +81,10 @@ export function sendStructuredAgentSessionTurn(
   arrival?: Parameters<typeof sendPreparation>[2]
 ): Promise<AgentSessionMutationResult<AgentSessionSendResult>> {
   const plan = sendPlan(params)
-  return runAfterRewindStart(context, caller.callerKey, params.envelope, plan, (selection) =>
+  const preflight = params.beforeRun
+    ? context.acquireAborts.begin(params.envelope.sessionId, false, true)
+    : undefined
+  const run = runAfterRewindStart(context, caller.callerKey, params.envelope, plan, (selection) =>
     runStructuredAgentSessionMutation(
       context,
       caller,
@@ -94,22 +97,16 @@ export function sendStructuredAgentSessionTurn(
           if (blocked) {
             return blocked
           }
-          const preflight = params.beforeRun
-            ? context.acquireAborts.begin(ctx.sessionId, false, true)
-            : undefined
-          try {
-            await params.beforeRun?.(ctx.journal, preflight!.signal)
-            return await runTrackedAgentSessionSend(context.deps, record, params, caller, ctx, () =>
-              admitStructuredAgentSessionSend(context, ctx, params)
-            )
-          } finally {
-            preflight?.end()
-          }
+          await params.beforeRun?.(ctx.journal, preflight!.signal)
+          return runTrackedAgentSessionSend(context.deps, record, params, caller, ctx, () =>
+            admitStructuredAgentSessionSend(context, ctx, params)
+          )
         }
       },
       sendPreparation(context, params.envelope, arrival, selection)
     )
   )
+  return preflight ? run.finally(() => preflight.end()) : run
 }
 
 export function cancelStructuredAgentSessionTurn(

@@ -790,4 +790,28 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     expect(await h.hostContinuations()).toHaveLength(0)
     expect(h.coordinatorMail()).toHaveLength(0)
   })
+
+  it('aborts continuation when Chat Stop arrives during receipt preparation before beforeRun begins', async () => {
+    const h = await createSupervisedHarness()
+    const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+    const realReadReceipt = h.store.readCommandReceipt.bind(h.store)
+    const { promise: inReceipt, resolve: markInReceipt } = Promise.withResolvers<void>()
+    const { promise: releaseReceipt, resolve: unblockReceipt } = Promise.withResolvers<void>()
+    let paused = false
+    h.store.readCommandReceipt = async (...args) => {
+      if (!paused) {
+        paused = true
+        markInReceipt()
+        await releaseReceipt
+      }
+      return realReadReceipt(...args)
+    }
+    const escalation = escalateChatWorkerError(failed.failure, h.deps)
+    await inReceipt
+    const stopped = h.rig.stop()
+    unblockReceipt()
+    await escalation
+    expect(await stopped).toMatchObject({ ok: true })
+    expect(await h.hostContinuations()).toHaveLength(0)
+  })
 })
