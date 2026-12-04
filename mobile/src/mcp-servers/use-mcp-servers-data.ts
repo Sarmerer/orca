@@ -2,6 +2,7 @@
 // its installed agents and workspaces, and the CLI's check of servers Orca doesn't sign in to. The
 // list re-reads on the host's notice, on focus and after every change, since a relayed host's
 // notice may not reach the phone.
+import { newMcpProblemsRequestId } from '../../../src/shared/agent-session/view/agent-session-mcp-server-presentation'
 import { subscribeSharedClientEvents } from '../transport/connection/shared-client-events'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -220,8 +221,10 @@ function useMcpServerProblems(
     }
     ran.current = ids
     let live = true
+    // Its own request: letting go of it leaves a tray's or another page's check running.
+    const requestId = newMcpProblemsRequestId()
     void mcpServerProblemsRead
-      .request(client, {}, { timeoutMs: 120_000 })
+      .request(client, { requestId }, { timeoutMs: 120_000 })
       .then((reply) => {
         if (live) {
           setProblems(mcpServerProblemsRead.interpret(reply).problems)
@@ -239,7 +242,7 @@ function useMcpServerProblems(
       live = false
       ran.current = null
       stopListening()
-      void mcpServerProblemsCancel.request(client, {}).catch(() => {})
+      void mcpServerProblemsCancel.request(client, { requestId }).catch(() => {})
     }
   }, [client, ids])
   return problems

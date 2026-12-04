@@ -5,6 +5,7 @@ import type { RuntimeClientTarget } from '../../../../../shared/remote-runtime/h
 import type { BotToolProblem } from '../../../../../shared/bot-tools'
 import type { DiscoveredMcpServer } from '../../../../../shared/mcp-servers/mcp-servers'
 import { onMcpServersChanged } from '@/lib/mcp-servers-changed-window-event'
+import { newMcpProblemsRequestId } from '../../../../../shared/agent-session/view/agent-session-mcp-server-presentation'
 import { getRuntimeTargetHostId } from '@/runtime/rpc/targets/runtime-client-target'
 import {
   cancelMcpServerProblems,
@@ -68,7 +69,9 @@ export function useMcpServers(target: RuntimeClientTarget, withChecks = false): 
       return
     }
     let live = true
-    void readMcpServerProblems(host).then(
+    // Its own request: letting go of it leaves a tray's or another page's check running.
+    const requestId = newMcpProblemsRequestId()
+    void readMcpServerProblems(host, { requestId }).then(
       (found) => {
         if (live) {
           setProblems(found)
@@ -85,7 +88,7 @@ export function useMcpServers(target: RuntimeClientTarget, withChecks = false): 
     return () => {
       live = false
       stopListening()
-      cancelMcpServerProblems(host)
+      cancelMcpServerProblems(host, requestId)
     }
   }, [host, hostId, withChecks])
 
