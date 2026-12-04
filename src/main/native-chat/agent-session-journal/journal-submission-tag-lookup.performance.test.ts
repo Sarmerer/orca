@@ -711,7 +711,7 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       refusal: { details: { reason: 'continuationSuperseded' } }
     })
     expect(preparedSql.filter((sql) => sql.includes('journal_submission_recovery'))).toEqual([])
-    // With 100 legacy-fence unrecovered unknown rows + same-fence settled rows, live tagged admission uses journal_submission_recovery with 0 legacy payload decodes.
+    // With 100 legacy-fence unrecovered unknown rows + same-fence settled rows, live tagged admission reverse-seeks journal_submission_recovery and stops on row 1 (0 legacy decodes, no temp B-tree).
     realPrepare(
       "DELETE FROM journal_items WHERE session_id=? AND epoch=? AND item_id='turn-newer'"
     ).run(SESSION, EPOCH)
@@ -721,7 +721,12 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     })
     const recoveryQueries = preparedSql.filter((sql) => sql.includes('journal_submission_recovery'))
     expect(recoveryQueries).toHaveLength(1)
-    expect(recoveryQueries[0]).toContain('dispatch_fence>=?')
+    const recoveryPlan = realPrepare(`EXPLAIN QUERY PLAN ${recoveryQueries[0]!}`)
+      .all(SESSION, EPOCH)
+      .map((r) => String(r.detail))
+      .join(' | ')
+    expect(recoveryPlan).toContain('USING INDEX journal_submission_recovery')
+    expect(recoveryPlan).not.toContain('TEMP B-TREE')
     realPrepare(
       "DELETE FROM journal_submission_attempts WHERE session_id=? AND epoch=? AND message_id LIKE 'unrec-%'"
     ).run(SESSION, EPOCH)

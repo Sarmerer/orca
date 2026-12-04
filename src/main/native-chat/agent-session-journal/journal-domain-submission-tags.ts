@@ -136,18 +136,24 @@ export function hasJournalTaggedContinuationWork(
   if (work.liveFence === null) {
     return false
   }
-  const rows = db
-    .prepare(
-      `SELECT payload_json FROM journal_submission_attempts INDEXED BY journal_submission_recovery
-       WHERE session_id=? AND epoch=? AND current=1
-         AND (dispatch_state='pending' OR (dispatch_state='unknown' AND recovered=0))
-         AND dispatch_fence>=?`
-    )
-    .all(...scope.prefix, work.liveFence)
-  return rows.some((row) => {
+  const stmt = db.prepare(
+    `SELECT dispatch_fence, payload_json FROM journal_submission_attempts
+     INDEXED BY journal_submission_recovery
+     WHERE session_id=? AND epoch=? AND current=1
+       AND (dispatch_state='pending' OR (dispatch_state='unknown' AND recovered=0))
+     ORDER BY ordinal DESC, message_id DESC`
+  )
+  // Runtime fences are monotonic with admission ordinal; stop at the first older-fence row (O(1) over legacy unknowns).
+  for (const row of stmt.iterate(...scope.prefix)) {
+    if (Number(row.dispatch_fence) < work.liveFence) {
+      return false
+    }
     const sub = scope.decode<AgentJournalSubmission>(row.payload_json)
-    return sub !== undefined && work.owesSend(sub)
-  })
+    if (sub !== undefined && work.owesSend(sub)) {
+      return true
+    }
+  }
+  return false
 }
 
 export function evaluateTaggedContinuationAdmission(
