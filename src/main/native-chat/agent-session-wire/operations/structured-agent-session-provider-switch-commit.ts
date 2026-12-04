@@ -1,6 +1,7 @@
 // Commit a staged or immediate in-chat harness switch once the outgoing harness owes no work.
 
 import { isAgentSessionProviderSwitchReleased } from '../../../../shared/agent-session/lifecycle/provider-switch/agent-session-provider-switch-release'
+import { undoableProviderHandoff } from './structured-agent-session-switch-divider-collapse'
 import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import type { AgentSessionAccountHome } from '../../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
 import type { StructuredAgentId } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
@@ -16,10 +17,7 @@ import { adapterSupportsCreateIfDeclared } from '../providers/structured-agent-s
 import { readHostStructuredAgentSessionWork } from '../observations/structured-agent-session-read-work'
 import { structuredAgentSessionChildOwesWork } from '../recovery/structured-agent-session-outgrown-child'
 import type { StructuredAgentSessionMutationContext } from './structured-agent-session-mutation-context'
-import {
-  canRestorePreviousProviderHandleChain,
-  isProviderHandoffBoundaryIntact
-} from '../../../runtime/agent-session/records/agent-session-record-provider-switch'
+import { canRestorePreviousProviderHandleChain } from '../../../runtime/agent-session/records/agent-session-record-provider-switch'
 import {
   holdProviderSwitchQueuedTurns,
   pickedSendTakenBack
@@ -115,9 +113,7 @@ export async function commitProviderSwitchOnRecord(
     session.journal,
     record.lease.runtimeFence
   )
-  const previousHandoff = isProviderHandoffBoundaryIntact(record)
-    ? record.providerHandoff
-    : undefined
+  const previousHandoff = await undoableProviderHandoff(session.journal, record)
   const fromProvider = previousHandoff?.fromProvider ?? record.provider
   const restorePrevious = canRestorePreviousProviderHandleChain(
     record,
