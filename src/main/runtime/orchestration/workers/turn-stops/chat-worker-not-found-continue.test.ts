@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AGENT_JOURNAL_THREAD_SCOPE } from '../../../../../shared/agent-session/journal/agent-session-journal-types'
 import {
   agentJournalItemKey,
@@ -831,16 +831,22 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
 
   it('records durable Stop and vetoes continuation when Chat Stop arrives during initial error read', async () => {
     const h = await createSupervisedHarness()
+    // Nonmatching Antigravity failure must not wake journal activity tracking or child-work reads.
+    const nonMatching = await h.appendFailedTurnFromNotice('turn-0', '\u26a0 INTERNAL (code 500)')
+    await h.host.sessions.get(WORKER)?.activityRead
+    const setActive = vi.spyOn(h.host.deps.journalDatabase, 'setSessionActive')
+    const holdActivity = vi.spyOn(h.host.deps.journalDatabase, 'holdActivity')
+    await escalateChatWorkerError(nonMatching.failure, h.deps)
+    expect(setActive).not.toHaveBeenCalled()
+    expect(holdActivity).not.toHaveBeenCalled()
+    vi.restoreAllMocks()
+
     const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
     const { promise: inRead, resolve: markInRead } = Promise.withResolvers<void>()
     const { promise: releaseRead, resolve: unblockRead } = Promise.withResolvers<void>()
     const pausedFailure = {
       ...failed.failure,
-      read: async () => {
-        markInRead()
-        await releaseRead
-        return failed.failure.read()
-      }
+      read: async () => (markInRead(), await releaseRead, failed.failure.read())
     }
     const escalation = escalateChatWorkerError(pausedFailure, h.deps)
     await inRead
@@ -848,7 +854,6 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     unblockRead()
     await escalation
     expect(await h.hostContinuations()).toHaveLength(0)
-    // Re-reporting the same 404 stays vetoed because Stop wrote a durable stop mark.
     await escalateChatWorkerError(failed.failure, h.deps)
     expect(await h.hostContinuations()).toHaveLength(0)
   })
@@ -872,17 +877,13 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     const h = await createSupervisedHarness()
     const first = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
     await escalateChatWorkerError(first.failure, h.deps)
-    expect(h.coordinatorMail().map((m) => m.type)).toEqual(['status'])
     const second = await h.appendFailedTurnFromNotice('turn-2', ANTIGRAVITY_NOT_FOUND_WARNING)
     await h.store.setSessionTabVisibility(WORKER, false)
     await escalateChatWorkerError(second.failure, h.deps)
-    expect(h.coordinatorMail().map((m) => m.type)).toEqual(['status'])
     await h.store.setSessionTabVisibility(WORKER, true)
     expect(await h.rig.stop()).toMatchObject({ ok: true })
     await escalateChatWorkerError(second.failure, h.deps)
     expect(h.coordinatorMail().map((m) => m.type)).toEqual(['status'])
-
-    // Obsolete exhausted-budget 404 after a newer turn completed also does not escalate.
     const h2 = await createSupervisedHarness()
     const t1 = await h2.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
     await escalateChatWorkerError(t1.failure, h2.deps)

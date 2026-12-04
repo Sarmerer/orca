@@ -49,7 +49,7 @@ type WaitingCacheEntry = {
   epoch: string
   queueRevision: number
   positionsById: Map<string, number>
-  orderedIds: readonly string[]
+  orderedIds: string[]
 }
 
 const waitingIndexByDb = new WeakMap<Database.Database, boolean>()
@@ -241,26 +241,18 @@ export function finishJournalDomainWaitingCardCount(
     cached.queueRevision === startRev &&
     INCREMENTAL_QUEUE_COMMANDS.has(operationKind)
   ) {
-    let positionsById = cached.positionsById
-    let mutableIds: string[] | undefined
+    // Mutate the writer-local cache in place (0 copies on tail append); rollbacks clear the entire DB cache.
+    const { positionsById, orderedIds } = cached
     let removedAny = false
     let dirtyOrder = false
-    const ensureMutable = (): string[] => {
-      if (mutableIds === undefined) {
-        positionsById = new Map(positionsById)
-        mutableIds = cached.orderedIds.slice()
-      }
-      return mutableIds
-    }
     for (const card of cards) {
       const existingPos = positionsById.get(card.messageId)
       if (card.state === 'waiting') {
         if (existingPos === undefined) {
-          const ids = ensureMutable()
-          const tailId = ids.at(-1)
+          const tailId = orderedIds.at(-1)
           const tailPos = tailId === undefined ? undefined : positionsById.get(tailId)
           positionsById.set(card.messageId, card.position)
-          ids.push(card.messageId)
+          orderedIds.push(card.messageId)
           if (
             tailPos !== undefined &&
             (tailPos > card.position ||
@@ -269,12 +261,10 @@ export function finishJournalDomainWaitingCardCount(
             dirtyOrder = true
           }
         } else if (existingPos !== card.position) {
-          ensureMutable()
           positionsById.set(card.messageId, card.position)
           dirtyOrder = true
         }
       } else if (existingPos !== undefined) {
-        ensureMutable()
         positionsById.delete(card.messageId)
         removedAny = true
       }
@@ -283,27 +273,29 @@ export function finishJournalDomainWaitingCardCount(
       for (const placement of placements) {
         const existingPos = positionsById.get(placement.messageId)
         if (existingPos !== undefined && existingPos !== placement.position) {
-          ensureMutable()
           positionsById.set(placement.messageId, placement.position)
           dirtyOrder = true
         }
       }
     }
-    if (removedAny && mutableIds) {
-      mutableIds = mutableIds.filter((id) => positionsById.has(id))
+    if (removedAny) {
+      let write = 0
+      for (let i = 0; i < orderedIds.length; i++) {
+        const id = orderedIds[i]!
+        if (positionsById.has(id)) {
+          orderedIds[write++] = id
+        }
+      }
+      orderedIds.length = write
     }
-    if (dirtyOrder && mutableIds) {
-      mutableIds.sort((a, b) => {
+    if (dirtyOrder) {
+      orderedIds.sort((a, b) => {
         const diff = positionsById.get(a)! - positionsById.get(b)!
         return diff !== 0 ? diff : compareSqliteBinaryText(a, b)
       })
     }
-    storeUpgradedWaitingEntry(db, sessionId, {
-      epoch: queue.epoch,
-      queueRevision: queue.revision,
-      positionsById,
-      orderedIds: mutableIds ?? cached.orderedIds
-    })
+    cached.queueRevision = queue.revision
+    storeUpgradedWaitingEntry(db, sessionId, cached)
     return positionsById.size
   }
   invalidateUpgradedWaitingCache(db, sessionId)

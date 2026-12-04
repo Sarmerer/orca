@@ -25,7 +25,10 @@ export function journalDomainQueueSelectSql(
   includeClearMember: boolean
 ): string {
   const bodyColumns = waitingOnly
-    ? `json_extract(card.payload_json,'$.holdReason','$.queuedAt','$.unattended','$.deliveryMode','$.body.from','$.body.command') AS meta_json,
+    ? `CASE WHEN json_valid(card.payload_json)
+        THEN json_extract(card.payload_json,'$.holdReason','$.queuedAt','$.unattended','$.deliveryMode','$.body.from','$.body.command')
+      END AS meta_json,
+      CASE WHEN NOT json_valid(card.payload_json) THEN card.payload_json END AS payload_json,
       card.item_owner_json`
     : `CASE WHEN card.state='waiting' THEN card.payload_json END AS payload_json,
       CASE WHEN card.state='waiting' THEN card.item_owner_json END AS item_owner_json`
@@ -58,6 +61,20 @@ export type JournalDomainQueueCandidate = {
 
 /** Projects only eligibility metadata so veto scans never materialize full card bodies across SQLite->JS. */
 export function readJournalDomainQueueCandidate(row: SqliteRow): JournalDomainQueueCandidate {
+  if (typeof row.meta_json !== 'string') {
+    const { card } = readJournalDomainQueueRow('', row, { skipFingerprint: true })
+    return {
+      messageId: card.messageId,
+      position: card.position,
+      state: card.state,
+      holdReason: card.holdReason,
+      queuedAt: card.queuedAt,
+      ...(card.unattended !== undefined ? { unattended: card.unattended } : {}),
+      ...(card.deliveryMode !== undefined ? { deliveryMode: card.deliveryMode } : {}),
+      hasCommand: Boolean(card.body.command),
+      body: card.body
+    }
+  }
   const [holdReason, queuedAt, unattended, deliveryMode, rawFrom, rawCommand]: [
     string | null,
     AgentJournalCursor | null,
