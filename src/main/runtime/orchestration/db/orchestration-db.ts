@@ -229,7 +229,9 @@ class OrchestrationDbCore {
       this.crewDispatchNotice?.(dispatchId, effectiveChange)
       if (dispatchId) {
         this.noteWorkerChanged(dispatchId)
-        this.dispatchChanges.notify(dispatchId)
+        if (effectiveChange !== 'progress') {
+          this.dispatchChanges.notify(dispatchId)
+        }
       }
     })
     hardenOrchestrationDatabaseFiles(dbPath)

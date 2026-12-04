@@ -2,6 +2,7 @@
 
 export class DispatchChangeListeners {
   private readonly byDispatch = new Map<string, Set<() => void>>()
+  private readonly scheduled = new Set<string>()
 
   subscribe(dispatchId: string, listener: () => void): () => void {
     let set = this.byDispatch.get(dispatchId)
@@ -21,12 +22,14 @@ export class DispatchChangeListeners {
     }
   }
 
-  /** Deferred to a microtask so callers triggered from SQLite write hooks read committed rows. */
+  /** Coalesced per dispatch within a microtask so write bursts trigger one post-commit check. */
   notify(dispatchId: string): void {
-    if (!this.byDispatch.has(dispatchId)) {
+    if (!this.byDispatch.has(dispatchId) || this.scheduled.has(dispatchId)) {
       return
     }
+    this.scheduled.add(dispatchId)
     queueMicrotask(() => {
+      this.scheduled.delete(dispatchId)
       const listeners = this.byDispatch.get(dispatchId)
       if (!listeners) {
         return
@@ -39,5 +42,6 @@ export class DispatchChangeListeners {
 
   close(): void {
     this.byDispatch.clear()
+    this.scheduled.clear()
   }
 }

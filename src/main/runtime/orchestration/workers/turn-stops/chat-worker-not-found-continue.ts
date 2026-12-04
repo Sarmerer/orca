@@ -14,6 +14,7 @@ import {
   beginAntigravityNotFoundPreflight,
   createPreflightGuard,
   isLiveContinueTarget,
+  observePreflightJournalChanges,
   resolveRefusedContinueOutcome
 } from './chat-worker-not-found-preflight-guard'
 export { beginAntigravityNotFoundPreflight }
@@ -209,7 +210,7 @@ async function attemptAutoContinue(
         }
         const guard = createPreflightGuard(isLiveChat, signal)
         const readOpts = { signal: guard.signal }
-        const stopObserving = host.observeJournalPublications(sessionId, guard.check)
+        const stopObserving = observePreflightJournalChanges(host, sessionId, journal, guard)
         const stopDispatch = db.onDispatchChange(dispatchId, guard.check)
         const stopDbClose = db.onClose(guard.abort)
         try {

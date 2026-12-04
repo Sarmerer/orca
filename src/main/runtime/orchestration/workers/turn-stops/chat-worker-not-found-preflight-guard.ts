@@ -68,6 +68,47 @@ export function createPreflightGuard(isLive: () => boolean, externalSignal?: Abo
   return { signal: controller.signal, abort, check, race, dispose }
 }
 
+type PreflightObservedJournal = {
+  isClosed: boolean
+  cursor: () => { epoch: string; sequence: number }
+  queuedMessages: { revision: () => string }
+}
+
+/** Aborts on journal close/replacement and only rechecks liveness when cursor or queue revision advances. */
+export function observePreflightJournalChanges<J extends PreflightObservedJournal>(
+  host: {
+    deps: { store: Parameters<typeof isUsageLimitChatOpen>[0] }
+    observeJournalPublications: (sessionId: string, observer: (journal: J) => void) => () => void
+  },
+  sessionId: string,
+  journal: J,
+  guard: Pick<ReturnType<typeof createPreflightGuard>, 'abort' | 'check'>
+): () => void {
+  let lastCursor = journal.cursor()
+  let lastQueueRev = journal.queuedMessages.revision()
+  return host.observeJournalPublications(sessionId, (published) => {
+    if (
+      published !== journal ||
+      published.isClosed ||
+      !isUsageLimitChatOpen(host.deps.store, sessionId)
+    ) {
+      guard.abort()
+      return
+    }
+    const cur = published.cursor()
+    const rev = published.queuedMessages.revision()
+    if (
+      cur.epoch !== lastCursor.epoch ||
+      cur.sequence !== lastCursor.sequence ||
+      rev !== lastQueueRev
+    ) {
+      lastCursor = cur
+      lastQueueRev = rev
+      guard.check()
+    }
+  })
+}
+
 /** Classifies a host.send refusal using a single-snapshot journal check (handles stale turns, stops, and durable-tag-only budgets). */
 export async function resolveRefusedContinueOutcome(params: {
   sessionId: string
