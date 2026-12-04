@@ -187,3 +187,26 @@ it("sends an idle message for the chat's own agent straight through, as before p
   expect(result.ok && 'queued' in result.value).toBe(false)
   await eventually(() => expect(current.dispatch.mock.calls).toHaveLength(2))
 })
+
+it('refuses a pick to an agent that never asks from a chat with no saved mode, which asks', async () => {
+  const current = await switchingRig()
+  expect(current.store.getRecord(SESSION)?.permissionMode).toBeUndefined()
+  const sent = current.send('On Pi', undefined, { targetSelection: { agent: 'pi' } })
+  expect(await sent.result).toMatchObject({ ok: false })
+  expect(current.store.getRecord(SESSION)?.provider).toBe('claude')
+})
+
+it("queues a message naming the chat's own agent with its pick while a turn runs", async () => {
+  const current = await switchingRig()
+  await current.workingSend()
+  const queued = await current.send('After this turn', 'queue-if-active', {
+    targetSelection: { agent: 'claude' }
+  }).result
+  if (!queued.ok || !('queued' in queued.value)) {
+    throw new Error('expected the message to queue')
+  }
+  const journal = current.host.collaboratorsForTests().sessions.get(SESSION)!.journal
+  expect(await journal.queuedMessages.get(queued.value.queued.messageId)).toMatchObject({
+    targetSelection: { agent: 'claude' }
+  })
+})

@@ -18,7 +18,10 @@ import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecy
 import { isAgentSessionInteractionMode } from '../../../../shared/agent-session/options/permissions/agent-session-interaction-mode'
 import { AGENT_CHAT_PERMISSION_MODE_OPTION_ID } from '../../../../shared/agent-launch/permissions/agent-chat-permission-mode-option-id'
 import { tuiAgentDisplayName } from '../../../../shared/agent-launch/catalog/tui-agent-display-names'
-import { agentChatPermissionModes } from '../../../../shared/agent-launch/permissions/agent-chat-permission-support'
+import {
+  agentChatPermissionModes,
+  savedChatPermissionMode
+} from '../../../../shared/agent-launch/permissions/agent-chat-permission-support'
 import { projectStructuredAgentSessionMessages } from '../../../../shared/agent-session/view/structured-agent-session-message-projection'
 import { buildAgentSessionHandoffContext } from '../../../../shared/native-chat/transcript/agent-session-handoff-context'
 import {
@@ -149,7 +152,11 @@ export function queuedPickApprovalRefusal(
   agent: StructuredAgentId,
   current: { provider: StructuredAgentId; permissionMode?: string }
 ): string | undefined {
-  const mode = current.permissionMode
+  // An unset mode on an agent that asks runs as Ask, so it counts as asking here too.
+  const support = agentChatPermissionModes(current.provider)
+  const mode = support
+    ? savedChatPermissionMode(support, current.permissionMode)
+    : current.permissionMode
   if (agentChatPermissionModes(agent) || !mode || mode === 'own' || mode === 'full-access') {
     return undefined
   }

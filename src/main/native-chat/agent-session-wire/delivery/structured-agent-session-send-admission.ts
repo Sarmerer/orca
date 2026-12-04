@@ -60,6 +60,12 @@ type SendContext = Pick<
 >
 
 /** Capture only live host authority; the writer decides and persists queue or immediate admission. */
+/** Idle with nothing owed, so a send goes straight to the agent rather than into the queue. */
+async function sendsNow(ctx: SendContext): Promise<boolean> {
+  const work = await ctx.currentWork?.()
+  return !!work && !work.working() && !work.owesAnySend()
+}
+
 export async function admitStructuredAgentSessionSend(
   context: StructuredAgentSessionMutationContext,
   ctx: SendContext,
@@ -109,7 +115,9 @@ export async function admitStructuredAgentSessionSend(
     !targetSelection.options &&
     !targetSelection.permissionMode &&
     !pendingSwitch &&
-    ctx.journal.queuedMessages.waitingCount() === 0
+    ctx.journal.queuedMessages.waitingCount() === 0 &&
+    !context.sessions.get(ctx.sessionId)?.pickResolving &&
+    (await sendsNow(ctx))
   ) {
     targetSelection = undefined
   }
