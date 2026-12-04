@@ -184,7 +184,6 @@ export function applyJournalSqlSendAdmission(
     (!input.pickOnlyIfQueued ||
       queue ||
       eligibility.work.working() ||
-      !!eligibility.pending ||
       (eligibility.prompts.length > 0 && !pendingPromptsAllUnanswerableHere(eligibility.prompts)))
   ) {
     queue = true
