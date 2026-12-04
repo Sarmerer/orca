@@ -28048,7 +28048,7 @@
     "catalogUnsupportedLaunch": "{{agent}} models are unavailable on this host. Your current choices still apply.",
     "catalogLoadFailed": "Could not load {{agent}} models.",
     "catalogLoading": "Loading models…",
-    "agentUnavailable": "{{agent}} isn't available here. Its pick stays for your next message until you change it.",
+    "agentUnlisted": "{{agent}} isn't listed here. Its pick stays for your next message until you change it.",
     "catalogSignInToLoad": "Sign in to {{agent}} to load its models.",
     "catalogInstallToLoad": "Install {{agent}} on this host to load its models.",
     "catalogNotLoaded": "{{agent}} models have not loaded.",

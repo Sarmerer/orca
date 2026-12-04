@@ -1,20 +1,20 @@
 import { useTranslate } from '@/i18n/use-translate'
 import { structuredAgentLabel } from '@/lib/agent-session/launch/structured-agent-session-launch-label'
 
-/** Another agent's pane before its models show: loading, or not available here (its pick stays). */
+/** Another agent's pane before its models show: loading, or not listed (yet) with its pick kept. */
 export function HarnessPaneStatus({
-  unavailable,
+  unlisted,
   agent
 }: {
-  unavailable: boolean
+  unlisted: boolean
   agent: string
 }): React.JSX.Element {
   const t = useTranslate()
-  return unavailable ? (
+  return unlisted ? (
     <div role="status" className="px-2.5 py-2 text-xs text-muted-foreground">
       {t(
-        'agentPicker.agentUnavailable',
-        "{{agent}} isn't available here. Its pick stays for your next message until you change it.",
+        'agentPicker.agentUnlisted',
+        "{{agent}} isn't listed here. Its pick stays for your next message until you change it.",
         { agent: structuredAgentLabel(agent) }
       )}
     </div>

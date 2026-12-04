@@ -89,13 +89,10 @@ function HarnessSwitcherBody({
   onNotePick,
   onDeferLiveEffort,
   focusOptionId,
-  pending,
-  agentsRead = true
+  pending
 }: NativeChatHarnessSwitcherPopoverProps & {
   /** Agents still loading with none shown yet: the picker stays hidden rather than flash a stand-in list. */
   pending?: boolean
-  /** False until this open's agent list is read (a remembered list may show meanwhile). */
-  agentsRead?: boolean
   entries: AgentPickerEntry[]
   paneAgent: TuiAgent | null
   onSelectPane: (agent: TuiAgent) => void
@@ -145,9 +142,13 @@ function HarnessSwitcherBody({
     commitHarnessRailPick(next, harnessSwitch, chatEntries, onNotePick, refused)
   }
   // The live chat's own controls are usable at once, so only another agent's pane waits on its models.
+  // A picked agent not listed yet counts as loading too, so its pane never shows the saved model unread.
   const opening = useHarnessSwitcherOpening(
-    !showingLiveActive && (Boolean(pending) || catalogUnread(paneEntry))
+    !showingLiveActive && (Boolean(pending) || !paneEntry || catalogUnread(paneEntry))
   )
+  // A pane that finishes loading after the open doesn't take focus from wherever the user is.
+  const [readyAtOpen] = useState(opening === 'ready')
+  const firstPaneStill = usePaneLatch(currentPaneAgent, true)
   // A slash command's option takes the first pane's focus as it opens; a later pane's search takes it.
   const requestedAtOpen = usePaneLatch(currentPaneAgent, Boolean(focusOptionId))
   const inlineOptions = options.filter(isInlineHarnessOptionRow)
@@ -238,10 +239,9 @@ function HarnessSwitcherBody({
   const bodyHeight = hasRail ? SWITCHER_BODY_HEIGHT : undefined
   const frame = (pane: ReactNode): ReactNode => (hasRail ? railPane.frame(pane) : pane)
   // Only another agent's pane waits on its models; the rail stays, so the running agent is a click away.
-  // A picked agent not listed yet waits too, rather than show the running agent's controls under it;
-  // once agents are read without it, the pane says so and the pick stays.
+  // A picked agent not listed yet never shows the running agent's controls under it.
   const pickUnlisted = !paneEntry && !showingLiveActive
-  const paneLoading = opening !== 'ready' || (pickUnlisted && !agentsRead)
+  const paneLoading = opening !== 'ready'
   if (paneLoading && !hasRail) {
     return <AgentPickerLoadingFrame height={SWITCHER_BODY_HEIGHT} hidden={opening === 'hidden'} />
   }
@@ -269,7 +269,7 @@ function HarnessSwitcherBody({
       {pickUnlisted || paneLoading ? (
         frame(
           <HarnessPaneStatus
-            unavailable={pickUnlisted && !paneLoading}
+            unlisted={pickUnlisted && !paneLoading}
             agent={currentPaneAgent ?? ''}
           />
         )
@@ -285,7 +285,7 @@ function HarnessSwitcherBody({
                 busy={pendingIds.has(model.id) || harnessSwitch.switching}
                 onSelect={(value) => setLiveOption(model, value)}
                 cliUpdate={cliUpdate}
-                autoFocus={!requestedAtOpen}
+                autoFocus={!requestedAtOpen && (readyAtOpen || !firstPaneStill)}
                 placeholder={t('agentPicker.searchAgentModels', 'Search {{agent}} models…', {
                   agent: activeAgentLabel
                 })}
@@ -342,7 +342,7 @@ function HarnessSwitcherBody({
           entry={paneEntry}
           draftScope={draftScope}
           staged={stagedHarnessSwitchOptions(paneEntry.agent, harnessSwitch)}
-          autoFocusSearch={!requestedAtOpen}
+          autoFocusSearch={!requestedAtOpen && (readyAtOpen || !firstPaneStill)}
           live={showingLiveActive ? liveModelPane : undefined}
           frame={frame}
           search={search}
@@ -392,7 +392,6 @@ function ObservedHarnessSwitcherPopover(
       entries={entries}
       agentOrder={agentOrder}
       pending={!settled && entries.length === 0}
-      agentsRead={settled}
     />
   )
 }

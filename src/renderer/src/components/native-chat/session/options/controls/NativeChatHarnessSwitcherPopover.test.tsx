@@ -602,6 +602,7 @@ it('keeps the session list once a CLI update noticed after opening shows it', ()
 })
 
 it("waits on a picked agent not listed yet rather than show the running agent's controls", () => {
+  vi.useFakeTimers()
   const commits: string[] = []
   render(
     <Harness
@@ -610,9 +611,29 @@ it("waits on a picked agent not listed yet rather than show the running agent's 
       picked={{ agent: 'codex' }}
     />
   )
+  act(() => {
+    vi.advanceTimersByTime(200)
+  })
   expect(commits.every((rows) => rows === '')).toBe(true)
   expect(screen.queryByPlaceholderText('Search Claude models…')).toBeNull()
-  // Agents are read without it: the pane says so, and the rail stays in the Tab order.
-  expect(screen.getByText(/Codex isn't available here/)).toBeTruthy()
+  expect(screen.getByText('Loading models…')).toBeTruthy()
   expect(screen.getByRole('tab', { name: 'Claude' }).tabIndex).toBe(0)
+  // Past the loading cap the pane says the agent isn't listed, and the pick stays.
+  act(() => {
+    vi.advanceTimersByTime(3000)
+  })
+  expect(screen.getByText(/Codex isn't listed here/)).toBeTruthy()
+  vi.useRealTimers()
+})
+
+it('leaves focus on the rail when a picked pane finishes loading after the open', async () => {
+  const picked = { agent: 'codex' }
+  const loading = [ENTRIES[0], { ...entry('codex', 'Codex'), catalogRead: 'pending' as const }]
+  const view = render(<Harness onCommitRows={noop} entries={loading} picked={picked} />)
+  const tab = screen.getByRole('tab', { name: 'Claude' })
+  act(() => tab.focus())
+  await act(async () => {
+    view.rerender(<Harness onCommitRows={noop} picked={picked} />)
+  })
+  expect(document.activeElement).toBe(tab)
 })
