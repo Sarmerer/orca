@@ -62,6 +62,21 @@ export function isAntigravityNotFoundTurn(
   )
 }
 
+/** Registers a cancelable acquireAborts handle before awaiting error reads on candidate 404 turns. */
+export function beginAntigravityNotFoundPreflight(
+  request: Pick<
+    StructuredAgentSessionRequestFailure,
+    'sessionId' | 'agent' | 'kind' | 'outcome' | 'death'
+  >
+) {
+  return request.agent === 'antigravity' &&
+    request.kind === 'turn' &&
+    request.outcome === 'failure' &&
+    request.death === undefined
+    ? getStructuredAgentSessionHost()?.beginCancelablePreflight(request.sessionId)
+    : undefined
+}
+
 /** One stable report ID per Dispatch: O(1) lookup derives whether this Dispatch already used its one continue. */
 export function autoContinueReportId(dispatchId: string): string {
   return stopReportId(dispatchId, 'antigravity-not-found-auto-continue')
@@ -91,6 +106,7 @@ type ContinueInput = {
   request: Pick<StructuredAgentSessionRequestFailure, 'sessionId' | 'id'>
   isDispatchCurrent: () => boolean
   isDispatchOpen?: () => boolean
+  preflightSignal?: AbortSignal
   recordContinued: () => boolean
 }
 
@@ -137,7 +153,7 @@ async function attemptAutoContinue(
   if (prior !== null) {
     return prior === request.id ? 'already-continued-this-turn' : 'budget-spent'
   }
-  if (!isDispatchCurrent()) {
+  if (input.preflightSignal?.aborted || !isDispatchCurrent()) {
     return 'superseded'
   }
   const host = getStructuredAgentSessionHost()
@@ -162,6 +178,7 @@ async function attemptAutoContinue(
   })
   let stopSignal: AbortSignal | undefined
   const isLiveChat = () =>
+    !input.preflightSignal?.aborted &&
     !stopSignal?.aborted &&
     Boolean(host.deps.store.getRecord(sessionId)) &&
     isUsageLimitChatOpen(host.deps.store, sessionId) &&

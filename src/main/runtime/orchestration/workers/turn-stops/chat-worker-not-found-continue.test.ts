@@ -839,4 +839,28 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     expect(await h.hostContinuations()).toHaveLength(0)
     expect(h.coordinatorMail()).toHaveLength(0)
   })
+
+  it('records durable Stop and vetoes continuation when Chat Stop arrives during initial error read', async () => {
+    const h = await createSupervisedHarness()
+    const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+    const { promise: inRead, resolve: markInRead } = Promise.withResolvers<void>()
+    const { promise: releaseRead, resolve: unblockRead } = Promise.withResolvers<void>()
+    const pausedFailure = {
+      ...failed.failure,
+      read: async () => {
+        markInRead()
+        await releaseRead
+        return failed.failure.read()
+      }
+    }
+    const escalation = escalateChatWorkerError(pausedFailure, h.deps)
+    await inRead
+    expect(await h.rig.stop()).toMatchObject({ ok: true })
+    unblockRead()
+    await escalation
+    expect(await h.hostContinuations()).toHaveLength(0)
+    // Re-reporting the same 404 stays vetoed because Stop wrote a durable stop mark.
+    await escalateChatWorkerError(failed.failure, h.deps)
+    expect(await h.hostContinuations()).toHaveLength(0)
+  })
 })

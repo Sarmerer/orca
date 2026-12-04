@@ -21,6 +21,7 @@ import {
 } from './worker-turn-stop-report'
 import {
   autoContinueReportId,
+  beginAntigravityNotFoundPreflight,
   isAntigravityNotFoundTurn,
   runAntigravityNotFoundContinue
 } from './chat-worker-not-found-continue'
@@ -139,12 +140,14 @@ export async function escalateChatWorkerError(
 ): Promise<void> {
   // Before any await: a refusal while the lease was unreconciled or conflicted proves nothing.
   const failedRun = restart?.settledRun(request.sessionId) ?? null
+  let preflight: ReturnType<typeof beginAntigravityNotFoundPreflight>
   try {
     const db = deps.getDb()
     const targets = db ? chatWorkerDispatches(request.sessionId, db) : []
     if (!db || targets.length === 0) {
       return
     }
+    preflight = beginAntigravityNotFoundPreflight(request)
     // What the worker did next is the newer fact: a retry it started meanwhile is not stopped.
     const seen = new Map(
       targets.map(({ dispatch }) => [dispatch.id, readWorkerPresence(db, dispatch.id)?.generation])
@@ -235,6 +238,7 @@ export async function escalateChatWorkerError(
           request,
           isDispatchCurrent: () => dispatchCurrent() && !db.isWorkerStopRequested(dispatch.id),
           isDispatchOpen: () => dispatchOpen() && !db.isWorkerStopRequested(dispatch.id),
+          preflightSignal: preflight?.signal,
           recordContinued: () =>
             sendWorkerReport(
               db,
@@ -324,5 +328,7 @@ export async function escalateChatWorkerError(
     }
   } catch (error) {
     console.warn('[orchestration] chat worker error escalation failed', request.sessionId, error)
+  } finally {
+    preflight?.end()
   }
 }
