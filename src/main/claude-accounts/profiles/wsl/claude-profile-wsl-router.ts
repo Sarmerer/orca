@@ -233,7 +233,7 @@ export class ClaudeWslProfileRouter {
         shell: 'bash',
         loginPath: 'none',
         signal,
-        guestTermination: createWslProcessGroupTermination(distro)
+        guestTermination: createWslProcessGroupTermination(distro, { required: true })
       })
     )
     if (!Number.isSafeInteger(bytes) || bytes < 0) {

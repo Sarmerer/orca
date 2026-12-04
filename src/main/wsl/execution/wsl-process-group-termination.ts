@@ -16,7 +16,10 @@ export type WslProcessGroupTermination = ProcessTerminationBarrier & {
   stripControlOutput: (stderr: string) => string
 }
 
-export function createWslProcessGroupTermination(distro: string): WslProcessGroupTermination {
+export function createWslProcessGroupTermination(
+  distro: string,
+  { required = false } = {}
+): WslProcessGroupTermination {
   const marker = `__ORCA_WSL_PROCESS_GROUP_${randomUUID()}__=`
   let processGroupId: number | null = null
   // When the guest proved it ran; a 'stopped' read probed before then cannot prove the group ended.
@@ -80,12 +83,20 @@ export function createWslProcessGroupTermination(distro: string): WslProcessGrou
         `printf '%s%s\\n' ${quotePosixShell(marker)} "$$" >&2`,
         'exec "$@"'
       ].join('\n')
-      // BusyBox setsid lacks --wait; without a new session, report no group to avoid killing another owner.
+      const startGroup = `sh -c ${quotePosixShell(reportGroup)} orca-wsl-process-group "$@"`
       const script = [
         'if setsid --wait true 2>/dev/null; then',
-        `  exec setsid --wait sh -c ${quotePosixShell(reportGroup)} orca-wsl-process-group "$@"`,
+        `  exec setsid --wait ${startGroup}`,
         'fi',
-        'exec "$@"'
+        ...(required
+          ? [
+              'command -v setsid >/dev/null || exit 1',
+              // A noninteractive shell's child is not its group leader, so BusyBox setsid needn't fork.
+              'exec 3<&0',
+              `setsid ${startGroup} <&3 3<&- &`,
+              'wait "$!"'
+            ]
+          : ['exec "$@"'])
       ].join('\n')
       return ['sh', '-c', script, 'orca-wsl-process-group', ...args]
     },
