@@ -189,6 +189,20 @@ export function applyJournalSqlSendAdmission(
   ) {
     return superseded()
   }
+  if (input.submissionTag !== undefined) {
+    if (queue) {
+      return superseded()
+    }
+    const existingTag = db
+      .prepare(
+        `SELECT 1 FROM journal_submission_tags
+         WHERE session_id=? AND epoch=? AND fingerprint=? AND tag=? LIMIT 1`
+      )
+      .get(...scope.prefix, input.payloadFingerprint, input.submissionTag)
+    if (existingTag) {
+      return superseded()
+    }
+  }
   if (queue) {
     // Cards this message carries leave the queue with it; its own body already holds their text.
     const carriedIds = carried.map((row) => row.card.messageId)

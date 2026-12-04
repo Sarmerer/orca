@@ -52,15 +52,14 @@ CREATE INDEX IF NOT EXISTS journal_items_opener_sequence
 const AGENT_SESSION_TAB_LOOKUP_INDEX = `
 CREATE INDEX IF NOT EXISTS agent_session_tabs_session ON agent_session_tabs(session_id);`
 
-const TAGGED_SUBMISSION_SQL = (alias: string): string =>
-  `${alias}.current=1 AND ${alias}.dispatch_state<>'rejected' AND ${alias}.admitted_personal=0 AND json_valid(${alias}.payload_json) AND json_extract(${alias}.payload_json,'$.origin')='host' AND length(${alias}.message_id)=46 AND substr(${alias}.message_id, 14, 1)='-'`
-
-// Derived lookup for host continuation tags without scanning pre-upgrade history at startup.
-// Triggers keep it coherent even if an older writer opens the same database.
+// Opt-in lookup for tagged host continuations: populated explicitly on tagged admission, never by an
+// INSERT trigger on ordinary sends or mail, and cleaned up on retirement/rejection/delete with zero JSON work.
 function ensureJournalSubmissionTags(db: Database.Database): void {
   if (
     db
-      .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='journal_submission_tags'")
+      .prepare(
+        "SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='journal_submission_tags_retire'"
+      )
       .get()
   ) {
     return
@@ -75,32 +74,18 @@ function ensureJournalSubmissionTags(db: Database.Database): void {
         message_id TEXT NOT NULL,
         PRIMARY KEY(session_id, epoch, fingerprint, tag, message_id)
       ) WITHOUT ROWID;
-      CREATE TRIGGER IF NOT EXISTS journal_submission_tags_insert
-        AFTER INSERT ON journal_submission_attempts
-        WHEN ${TAGGED_SUBMISSION_SQL('new')}
-        BEGIN
-          INSERT OR IGNORE INTO journal_submission_tags(session_id, epoch, fingerprint, tag, message_id)
-          VALUES (new.session_id, new.epoch, new.fingerprint, substr(new.message_id, 15, 16), new.message_id);
-        END;
-      CREATE TRIGGER IF NOT EXISTS journal_submission_tags_update
-        AFTER UPDATE OF session_id, epoch, fingerprint, message_id, current, dispatch_state, admitted_personal, payload_json
-        ON journal_submission_attempts
-        WHEN ((${TAGGED_SUBMISSION_SQL('old')}) <> (${TAGGED_SUBMISSION_SQL('new')}))
-          OR ((${TAGGED_SUBMISSION_SQL('old')}) AND (
-            old.session_id<>new.session_id OR old.epoch<>new.epoch
-            OR old.fingerprint<>new.fingerprint OR old.message_id<>new.message_id
-          ))
+      CREATE TRIGGER IF NOT EXISTS journal_submission_tags_retire
+        AFTER UPDATE OF current, dispatch_state ON journal_submission_attempts
+        WHEN old.admitted_personal=0 AND old.current=1 AND old.dispatch_state<>'rejected'
+          AND (new.current=0 OR new.dispatch_state='rejected')
         BEGIN
           DELETE FROM journal_submission_tags
           WHERE session_id=old.session_id AND epoch=old.epoch AND fingerprint=old.fingerprint
             AND tag=substr(old.message_id, 15, 16) AND message_id=old.message_id;
-          INSERT OR IGNORE INTO journal_submission_tags(session_id, epoch, fingerprint, tag, message_id)
-          SELECT new.session_id, new.epoch, new.fingerprint, substr(new.message_id, 15, 16), new.message_id
-          WHERE ${TAGGED_SUBMISSION_SQL('new')};
         END;
       CREATE TRIGGER IF NOT EXISTS journal_submission_tags_delete
         AFTER DELETE ON journal_submission_attempts
-        WHEN ${TAGGED_SUBMISSION_SQL('old')}
+        WHEN old.admitted_personal=0 AND old.current=1 AND old.dispatch_state<>'rejected'
         BEGIN
           DELETE FROM journal_submission_tags
           WHERE session_id=old.session_id AND epoch=old.epoch AND fingerprint=old.fingerprint

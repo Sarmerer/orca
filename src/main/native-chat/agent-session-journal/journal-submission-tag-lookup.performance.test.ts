@@ -19,7 +19,8 @@ afterEach(() => {
 function seedSameFingerprintSubmissions(
   database: Database.Database,
   count: number,
-  offset = 0
+  offset = 0,
+  options?: { tagRows?: boolean }
 ): void {
   database.exec('BEGIN')
   try {
@@ -29,12 +30,19 @@ function seedSameFingerprintSubmissions(
         ordinal, submitted_at, fingerprint, dispatch_state, admitted_personal, payload_json
       ) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, ?, 'accepted', 0, '{"origin":"host"}')`
     )
+    const insertTag = options?.tagRows
+      ? database.prepare(
+          `INSERT OR IGNORE INTO journal_submission_tags(session_id, epoch, fingerprint, tag, message_id)
+           VALUES (?, ?, ?, ?, ?)`
+        )
+      : null
     for (let i = 0; i < count; i++) {
       const seq = offset + i
       const tag = seq.toString(16).padStart(16, '0')
       const ts = 1_700_000_000_000 + seq
       const messageId = `${ts.toString()}-${tag}${'a'.repeat(16)}`
       insert.run(SESSION, EPOCH, messageId, seq + 1, `orca:${messageId}`, seq, ts, FINGERPRINT)
+      insertTag?.run(SESSION, EPOCH, FINGERPRINT, tag, messageId)
     }
     database.exec('COMMIT')
   } catch (error) {
@@ -49,7 +57,7 @@ it('uses journal_submission_tags PRIMARY KEY and keeps submission-with-tag O(log
     const database = new Database(':memory:')
     db = database
     migrateJournalDomainSchema(database)
-    seedSameFingerprintSubmissions(database, count)
+    seedSameFingerprintSubmissions(database, count, 0, { tagRows: true })
 
     const plan = database
       .prepare(
@@ -85,7 +93,7 @@ it('uses journal_submission_tags PRIMARY KEY and keeps submission-with-tag O(log
     })
     expect(hitScope.work.rows).toBe(1)
 
-    // Rejecting the submission removes its tag entry via the UPDATE trigger.
+    // Rejecting the submission removes its tag entry via the retirement trigger.
     const hitMessageId = hit.kind === 'submission-with-tag' ? hit.messageId : null
     expect(hitMessageId).toEqual(expect.any(String))
     database
@@ -119,8 +127,8 @@ it('does not scan pre-upgrade history on startup and keeps post-upgrade submissi
       .get()
     expect(Number(preUpgradeIndexed?.n ?? -1)).toBe(0)
 
-    // Post-upgrade continuation submissions populate journal_submission_tags via triggers and stay O(log K).
-    seedSameFingerprintSubmissions(database, postUpgradeCount, 1_000)
+    // Post-upgrade tagged continuations stay O(log K) via PRIMARY KEY.
+    seedSameFingerprintSubmissions(database, postUpgradeCount, 1_000, { tagRows: true })
 
     const missScope = new JournalSqlScope(database, SESSION, EPOCH)
     expect(
@@ -148,49 +156,100 @@ it('does not scan pre-upgrade history on startup and keeps post-upgrade submissi
   }
 })
 
-it('ignores ordinary client composer sends and skips tag rewrites when pending transitions to accepted', () => {
+it('writes zero tag rows for ordinary client sends and coordinator mail, and avoids JSON work in triggers', () => {
   const database = new Database(':memory:')
   db = database
   migrateJournalDomainSchema(database)
 
-  // Ordinary 46-char client sends (admitted_personal=1, origin='client') must never populate journal_submission_tags.
-  const insertClient = database.prepare(
+  // Cleanup triggers must never call JSON functions on ordinary sends or settlements, and no INSERT trigger exists.
+  const triggerSqls = database
+    .prepare(
+      "SELECT name, sql FROM sqlite_schema WHERE type='trigger' AND name LIKE 'journal_submission_tags_%'"
+    )
+    .all()
+    .map((row) => ({ name: String(row.name), sql: String(row.sql ?? '') }))
+  expect(triggerSqls.map((t) => t.name).sort()).toEqual([
+    'journal_submission_tags_delete',
+    'journal_submission_tags_retire'
+  ])
+  for (const trigger of triggerSqls) {
+    expect(trigger.sql).not.toMatch(/json_valid|json_extract/i)
+  }
+
+  // Ordinary client sends (admitted_personal=1) and untagged host coordinator mail (admitted_personal=0) insert 0 tag rows.
+  const insertAttempt = database.prepare(
     `INSERT INTO journal_submission_attempts(
       session_id, epoch, message_id, attempt_sequence, attempt_index, current, item_id,
       ordinal, submitted_at, fingerprint, dispatch_state, admitted_personal, payload_json
-    ) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, ?, 'pending', 1, '{"origin":"client"}')`
+    ) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, ?, 'pending', ?, ?)`
   )
   for (let i = 0; i < 50; i++) {
-    const id = `${(1_700_000_000_000 + i).toString()}-${i.toString(16).padStart(32, '0')}`
-    insertClient.run(SESSION, EPOCH, id, i + 1, `orca:${id}`, i, 1_700_000_000_000 + i, FINGERPRINT)
+    const clientId = `${(1_700_000_000_000 + i).toString()}-${i.toString(16).padStart(32, '0')}`
+    insertAttempt.run(
+      SESSION,
+      EPOCH,
+      clientId,
+      i + 1,
+      `orca:${clientId}`,
+      i,
+      1_700_000_000_000 + i,
+      FINGERPRINT,
+      1,
+      '{"origin":"client"}'
+    )
+    const mailId = `${(1_700_000_001_000 + i).toString()}-${(i + 1000).toString(16).padStart(32, '0')}`
+    insertAttempt.run(
+      SESSION,
+      EPOCH,
+      mailId,
+      i + 51,
+      `orca:${mailId}`,
+      i + 50,
+      1_700_000_001_000 + i,
+      FINGERPRINT,
+      0,
+      '{"origin":"host"}'
+    )
   }
+  const beforeSettle = Number(database.prepare('SELECT total_changes() AS n').get()?.n ?? 0)
   database
     .prepare(
       "UPDATE journal_submission_attempts SET dispatch_state='accepted' WHERE session_id=? AND epoch=?"
     )
     .run(SESSION, EPOCH)
+  const afterSettle = Number(database.prepare('SELECT total_changes() AS n').get()?.n ?? 0)
+  expect(afterSettle - beforeSettle).toBe(100)
   expect(
     Number(database.prepare('SELECT count(*) AS n FROM journal_submission_tags').get()?.n ?? -1)
   ).toBe(0)
 
-  // A pending host continuation inserts 1 tag row; transitioning pending -> accepted must perform 0 tag-table mutations.
-  const contId = '1700000001000-abcdef0123456789fedcba9876543210'
+  // Explicitly tagged continuation: pending -> accepted triggers 0 tag-table mutations, and rejection removes the tag.
+  const contId = '1700000002000-abcdef0123456789fedcba9876543210'
+  insertAttempt.run(
+    SESSION,
+    EPOCH,
+    contId,
+    200,
+    `orca:${contId}`,
+    200,
+    1_700_000_002_000,
+    FINGERPRINT,
+    0,
+    '{"origin":"host"}'
+  )
   database
     .prepare(
-      `INSERT INTO journal_submission_attempts(
-        session_id, epoch, message_id, attempt_sequence, attempt_index, current, item_id,
-        ordinal, submitted_at, fingerprint, dispatch_state, admitted_personal, payload_json
-      ) VALUES (?, ?, ?, 100, 0, 1, ?, 100, 1700000001000, ?, 'pending', 0, '{"origin":"host"}')`
+      'INSERT INTO journal_submission_tags(session_id, epoch, fingerprint, tag, message_id) VALUES (?, ?, ?, ?, ?)'
     )
-    .run(SESSION, EPOCH, contId, `orca:${contId}`, FINGERPRINT)
-  const beforeChanges = Number(database.prepare('SELECT total_changes() AS n').get()?.n ?? 0)
+    .run(SESSION, EPOCH, FINGERPRINT, 'abcdef0123456789', contId)
+  const beforeAccept = Number(database.prepare('SELECT total_changes() AS n').get()?.n ?? 0)
   database
     .prepare(
       "UPDATE journal_submission_attempts SET dispatch_state='accepted' WHERE session_id=? AND epoch=? AND message_id=?"
     )
     .run(SESSION, EPOCH, contId)
-  const afterChanges = Number(database.prepare('SELECT total_changes() AS n').get()?.n ?? 0)
-  expect(afterChanges - beforeChanges).toBe(1)
+  const afterAccept = Number(database.prepare('SELECT total_changes() AS n').get()?.n ?? 0)
+  expect(afterAccept - beforeAccept).toBe(1)
   expect(
     readJournalSqlInput(new JournalSqlScope(database, SESSION, EPOCH), {
       kind: 'submission-with-tag',

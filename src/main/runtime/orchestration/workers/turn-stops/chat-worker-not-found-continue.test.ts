@@ -659,10 +659,21 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
       throw new Error('Expected coordinator mail to queue while turn-1 is running')
     }
     const mailCardId = mail.value.queued.messageId
+    let deleteCalls = 0
+    const realDelete = h.host.queuedMessageDelete.bind(h.host)
+    h.host.queuedMessageDelete = (...args) => {
+      deleteCalls += 1
+      return realDelete(...args)
+    }
     const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
-    await escalateChatWorkerError(failed.failure, h.deps)
+    try {
+      await escalateChatWorkerError(failed.failure, h.deps)
+    } finally {
+      h.host.queuedMessageDelete = realDelete
+    }
 
-    // No auto-continue was submitted or left queued behind the coordinator mail, and no continued notice was sent.
+    // Admission refuses atomically when coordinator mail is queued ahead — no draft is ever created or deleted.
+    expect(deleteCalls).toBe(0)
     const pendingBodies = await Promise.all(
       (await h.hostContinuations()).map((entry) =>
         h.journal.reads.submissionBody(entry.clientMessageId)
@@ -761,42 +772,39 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     expect(mail[0]!.type).toBe('escalation')
   })
 
-  it('aborts continuation without sending when a context-only worker-stop settles the dispatch mid-beforeRun', async () => {
-    const h = await createSupervisedHarness()
-    const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
-
-    // Pause submission-with-tag after beforeRun passes its initial dispatch check, run context-only worker-stop
-    // (which settles the Dispatch while leaving the chat open), then release the read.
+  function pauseNextTagLookup(h: Awaited<ReturnType<typeof createSupervisedHarness>>) {
     const realInput = h.journal.reads.input.bind(h.journal.reads)
-    let releaseRead!: () => void
-    let readEntered!: () => void
-    const entered = new Promise<void>((resolve) => {
-      readEntered = resolve
-    })
-    const gate = new Promise<void>((resolve) => {
-      releaseRead = resolve
-    })
-    let pausedOnce = false
+    const { promise: entered, resolve: markEntered } = Promise.withResolvers<void>()
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>()
+    let paused = false
     h.journal.reads.input = async (operation) => {
-      if (!pausedOnce && !Array.isArray(operation) && operation.kind === 'submission-with-tag') {
-        pausedOnce = true
-        readEntered()
+      if (!paused && !Array.isArray(operation) && operation.kind === 'submission-with-tag') {
+        paused = true
+        markEntered()
         await gate
       }
       return realInput(operation)
     }
+    return {
+      entered,
+      release,
+      restore: () => Object.assign(h.journal.reads, { input: realInput })
+    }
+  }
 
+  it('aborts continuation without sending when a context-only worker-stop settles the dispatch mid-beforeRun', async () => {
+    const h = await createSupervisedHarness()
+    const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+    const lookup = pauseNextTagLookup(h)
     const run = escalateChatWorkerError(failed.failure, h.deps)
-    await entered
-    const stop = h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime')
-    expect(stop.disposition).toBe('context_only')
-    releaseRead()
+    await lookup.entered
+    expect(h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime').disposition).toBe('context_only')
+    lookup.release()
     try {
       await run
     } finally {
-      h.journal.reads.input = realInput
+      lookup.restore()
     }
-
     expect(await h.hostContinuations()).toHaveLength(0)
     expect(h.coordinatorMail()).toHaveLength(0)
   })
@@ -804,8 +812,6 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
   it('refuses continuation inside admitting if a context-only worker-stop settles the dispatch after beforeRun returns', async () => {
     const h = await createSupervisedHarness()
     const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
-
-    // Settle the dispatch right after beforeRun completes and before the journal admission commit runs.
     const realSend = h.host.send.bind(h.host)
     h.host.send = (caller, params) => {
       const originalBeforeRun = params.beforeRun
@@ -813,18 +819,17 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
         ...params,
         beforeRun: async (journal) => {
           await originalBeforeRun?.(journal)
-          const stop = h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime')
-          expect(stop.disposition).toBe('context_only')
+          expect(h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime').disposition).toBe(
+            'context_only'
+          )
         }
       })
     }
-
     try {
       await escalateChatWorkerError(failed.failure, h.deps)
     } finally {
       h.host.send = realSend
     }
-
     expect(await h.hostContinuations()).toHaveLength(0)
     expect(h.coordinatorMail()).toHaveLength(0)
   })
@@ -832,8 +837,6 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
   it('sends no coordinator mail on a same-turn tag hit if a context-only worker-stop settles the dispatch mid-lookup', async () => {
     const h = await createSupervisedHarness()
     const first = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
-
-    // First attempt admits continuation into journal while coordinator mail write fails.
     const realInsert = h.db.insertMessage.bind(h.db)
     let failInsert = true
     h.db.insertMessage = (...args) => {
@@ -846,42 +849,40 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     expect(await h.hostContinuations()).toHaveLength(1)
     expect(h.coordinatorMail()).toHaveLength(0)
     failInsert = false
-    // Advance the clock so the retry mints a fresh operation ID and reaches beforeRun's submission-with-tag lookup.
     h.advanceClock(10)
 
-    // Retry the same 404, pause submission-with-tag, settle via context-only worker-stop, then release.
-    const realInput = h.journal.reads.input.bind(h.journal.reads)
-    let releaseRead!: () => void
-    let readEntered!: () => void
-    const entered = new Promise<void>((resolve) => {
-      readEntered = resolve
-    })
-    const gate = new Promise<void>((resolve) => {
-      releaseRead = resolve
-    })
-    let pausedOnce = false
-    h.journal.reads.input = async (operation) => {
-      if (!pausedOnce && !Array.isArray(operation) && operation.kind === 'submission-with-tag') {
-        pausedOnce = true
-        readEntered()
-        await gate
-      }
-      return realInput(operation)
-    }
-
+    const lookup = pauseNextTagLookup(h)
     const retry = escalateChatWorkerError(first.failure, h.deps)
-    await entered
-    const stop = h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime')
-    expect(stop.disposition).toBe('context_only')
-    releaseRead()
+    await lookup.entered
+    expect(h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime').disposition).toBe('context_only')
+    lookup.release()
     try {
       await retry
     } finally {
-      h.journal.reads.input = realInput
+      lookup.restore()
       h.db.insertMessage = realInsert
     }
-
     expect(await h.hostContinuations()).toHaveLength(1)
     expect(h.coordinatorMail()).toHaveLength(0)
+  })
+
+  it('recovers immediately from a single transient coordinator-notice write failure', async () => {
+    const h = await createSupervisedHarness()
+    const first = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+    const realInsert = h.db.insertMessage.bind(h.db)
+    let failuresLeft = 1
+    h.db.insertMessage = (...args) => {
+      if (failuresLeft-- > 0) {
+        throw new Error('SQLITE_BUSY')
+      }
+      return realInsert(...args)
+    }
+    try {
+      await escalateChatWorkerError(first.failure, h.deps)
+    } finally {
+      h.db.insertMessage = realInsert
+    }
+    expect(await h.hostContinuations()).toHaveLength(1)
+    expect(h.coordinatorMail().map((m) => m.type)).toEqual(['status'])
   })
 })

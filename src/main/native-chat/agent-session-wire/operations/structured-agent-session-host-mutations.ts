@@ -83,7 +83,7 @@ export function sendStructuredAgentSessionTurn(
   } & Parameters<typeof sendTellingAdmitted>[2] &
     Pick<
       StructuredSendAdmissionParams,
-      'expectedContinuationLaunch' | 'expectedEpoch' | 'admitting'
+      'expectedContinuationLaunch' | 'expectedEpoch' | 'admitting' | 'submissionTag'
     >,
   arrival?: Parameters<typeof sendPreparation>[2]
 ): Promise<AgentSessionMutationResult<AgentSessionSendResult>> {

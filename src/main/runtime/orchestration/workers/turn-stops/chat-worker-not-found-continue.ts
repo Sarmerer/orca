@@ -1,8 +1,6 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { NATIVE_CHAT_USAGE_LIMIT_CONTINUE_MESSAGE } from '../../../../../shared/native-chat/transcript/continuation/native-chat-usage-limit-cut'
 import { readAgentJournalTurn } from '../../../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
-import { computeAgentSessionPayloadFingerprint } from '../../../../../shared/agent-session/lifecycle/operations/agent-session-mutation-envelope'
-import { createStructuredAgentSessionOperationId } from '../../../../../shared/agent-session/lifecycle/operations/structured-agent-session-mutation'
 import {
   agentSessionSendBodyFingerprint,
   structuredAgentSessionMessageSendMutation
@@ -189,10 +187,13 @@ async function attemptAutoContinue(
       throw new FenceChangedError()
     }
   }
+  const notifyContinued = (): boolean =>
+    isDispatchCurrent() && (recordContinued() || (isDispatchCurrent() && recordContinued()))
   try {
     const result = await host.send(AUTO_CONTINUE_CALLER, {
       ...mutation,
       continuation: true,
+      submissionTag: dispatchHex,
       // Re-checked inside the journal admission write, right before commit, after any host context reads.
       admitting: assertLiveDispatchAndFence,
       beforeRun: async (journal) => {
@@ -264,36 +265,17 @@ async function attemptAutoContinue(
     if (!result.ok) {
       return result.refusal.details?.reason === 'continuationSuperseded' ? 'superseded' : 'refused'
     }
-    // Queued behind an unpaused card (such as coordinator mail): withdraw it so it does not run later.
     if ('queued' in result.value) {
-      const fields = { messageId: result.value.clientMessageId }
-      const currentFence =
-        host.deps.store.getRecord(sessionId)?.lease.runtimeFence ?? expectedRuntimeFence
-      await host
-        .queuedMessageDelete(AUTO_CONTINUE_CALLER, {
-          envelope: {
-            sessionId,
-            clientOperationId: createStructuredAgentSessionOperationId(randomUUID, now()),
-            expectedRuntimeFence: currentFence,
-            payloadFingerprint: computeAgentSessionPayloadFingerprint({
-              method: 'agentSession.queuedMessageDelete',
-              sessionId,
-              fields
-            })
-          },
-          ...fields
-        })
-        .catch(() => null)
       return 'superseded'
     }
-    if (isDispatchCurrent() && !recordContinued()) {
+    if (isDispatchCurrent() && !notifyContinued()) {
       console.warn('[orchestration] antigravity worker auto-continue notice failed', dispatchId)
     }
     return 'continued'
   } catch (error) {
     if (error instanceof AlreadyContinuedThisTurnError) {
       // A prior attempt admitted this turn's continue but its notice may not have persisted yet.
-      if (isDispatchCurrent() && !recordContinued()) {
+      if (isDispatchCurrent() && !notifyContinued()) {
         console.warn(
           '[orchestration] antigravity worker auto-continue notice retry failed',
           dispatchId

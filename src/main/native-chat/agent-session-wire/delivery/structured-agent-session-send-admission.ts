@@ -37,6 +37,8 @@ export type StructuredSendAdmissionParams = {
   usageLimitContinuation?: { turnItemId: string; resetsAt: number; resetFromSwitch: true }
   expectedContinuationLaunch?: JournalContinuationLaunch
   expectedEpoch?: string
+  /** Opt-in host continuation tag indexed atomically on immediate admission; refuses with continuationSuperseded if queued or duplicate. */
+  submissionTag?: string
   /** Asked inside the admission write, right before it commits; a throw refuses the send as itself. */
   admitting?: () => void
 }
@@ -136,7 +138,8 @@ export async function admitStructuredAgentSessionSend(
             : {}),
           ...(source ? { source } : {}),
           options: captured.options,
-          ...(targetSelection ? { targetSelection } : {})
+          ...(targetSelection ? { targetSelection } : {}),
+          ...(params.submissionTag !== undefined ? { submissionTag: params.submissionTag } : {})
         },
         fromPerson,
         fromAgent: !fromPerson && params.body.from !== undefined,
