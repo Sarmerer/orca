@@ -1,4 +1,3 @@
-import { pendingPromptsAllUnanswerableHere } from '../../../../shared/agent-session/requests/prompts/agent-session-approval-subject'
 import type { AgentJournalMessageItem } from '../../../../shared/agent-session/journal/agent-session-journal-types'
 import type { AgentSessionSendResult } from '../../../../shared/agent-session/agent-session-wire'
 import type { StructuredAgentId } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
@@ -61,17 +60,6 @@ type SendContext = Pick<
 >
 
 /** Capture only live host authority; the writer decides and persists queue or immediate admission. */
-/** Idle with nothing owed and no question it could answer, so SQL admission sends it straight on. */
-async function sendsNow(ctx: SendContext): Promise<boolean> {
-  const work = await ctx.currentWork?.()
-  return (
-    !!work &&
-    !work.working() &&
-    !work.owesAnySend() &&
-    !(work.hasActionablePrompt() && !pendingPromptsAllUnanswerableHere(work.actionablePrompts()))
-  )
-}
-
 export async function admitStructuredAgentSessionSend(
   context: StructuredAgentSessionMutationContext,
   ctx: SendContext,
@@ -114,19 +102,17 @@ export async function admitStructuredAgentSessionSend(
     targetSelection = undefined
   }
   // The chat's own agent with nothing of its own, into an empty queue, is an ordinary send: it has
-  // no switch for a card to carry across a crash, so it skips the queue as sends did before picks.
-  if (
+  // no switch for a card to carry across a crash. Admission keeps the pick only if it queues anyway,
+  // deciding in the same write, so a turn or question arriving first still finds its pick.
+  const pickOnlyIfQueued = Boolean(
     targetSelection &&
     targetSelection.agent === record?.provider &&
     !targetSelection.options &&
     !targetSelection.permissionMode &&
     !pendingSwitch &&
     ctx.journal.queuedMessages.waitingCount() === 0 &&
-    !context.sessions.get(ctx.sessionId)?.pickResolving &&
-    (await sendsNow(ctx))
-  ) {
-    targetSelection = undefined
-  }
+    !context.sessions.get(ctx.sessionId)?.pickResolving
+  )
   // Refused now, with a reason the composer words, rather than as a card that can never send.
   const approvalRefusal =
     targetSelection && record && targetSelection.agent !== record.provider
@@ -192,7 +178,8 @@ export async function admitStructuredAgentSessionSend(
             : {}),
           ...(source ? { source } : {}),
           options: captured.options,
-          ...(targetSelection ? { targetSelection } : {})
+          ...(targetSelection ? { targetSelection } : {}),
+          ...(pickOnlyIfQueued ? { pickOnlyIfQueued: true as const } : {})
         },
         fromPerson,
         fromAgent: !fromPerson && params.body.from !== undefined,

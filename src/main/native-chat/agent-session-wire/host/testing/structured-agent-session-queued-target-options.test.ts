@@ -215,29 +215,33 @@ it("queues a message naming the chat's own agent with its pick while a turn runs
   })
 })
 
-it("queues a message naming the chat's own agent with its pick while a question waits", async () => {
+it('keeps an own-agent pick when a question arrives as the send is admitted', async () => {
   const current = await switchingRig()
   const first = await current.workingSend()
   await current.settleAccepted(first, 'first')
-  current.providerEvents().appendItem(
-    APPROVAL,
-    {
-      kind: 'approval',
-      title: 'Run command?',
-      detail: null,
-      options: [{ id: 'yes', label: 'Allow' }],
-      resolution: { state: 'pending', selectedOptionId: null, resolvedBy: null, resolvedAt: null }
-    },
-    { turnScope: AGENT_JOURNAL_THREAD_SCOPE }
-  )
-  await current.host.flushStreamedEvents(SESSION)
+  const journal = current.host.collaboratorsForTests().sessions.get(SESSION)!.journal
+  const write = journal.write.bind(journal)
+  vi.spyOn(journal, 'write').mockImplementationOnce(async (...args) => {
+    current.providerEvents().appendItem(
+      APPROVAL,
+      {
+        kind: 'approval',
+        title: 'Run command?',
+        detail: null,
+        options: [{ id: 'yes', label: 'Allow' }],
+        resolution: { state: 'pending', selectedOptionId: null, resolvedBy: null, resolvedAt: null }
+      },
+      { turnScope: AGENT_JOURNAL_THREAD_SCOPE }
+    )
+    await current.host.flushStreamedEvents(SESSION)
+    return write(...args)
+  })
   const queued = await current.send('After the question', 'queue-if-active', {
     targetSelection: { agent: 'claude' }
   }).result
   if (!queued.ok || !('queued' in queued.value)) {
     throw new Error('expected the message to queue')
   }
-  const journal = current.host.collaboratorsForTests().sessions.get(SESSION)!.journal
   expect(await journal.queuedMessages.get(queued.value.queued.messageId)).toMatchObject({
     targetSelection: { agent: 'claude' }
   })

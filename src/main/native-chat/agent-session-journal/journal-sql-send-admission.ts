@@ -178,7 +178,15 @@ export function applyJournalSqlSendAdmission(
     }
   }
   // A message for another agent waits as a card, whose dispatch switches agents right before it.
-  if (input.targetSelection) {
+  // One naming the running agent with nothing of its own is a plain send only if it goes now.
+  if (
+    input.targetSelection &&
+    (!input.pickOnlyIfQueued ||
+      queue ||
+      eligibility.work.working() ||
+      !!eligibility.pending ||
+      (eligibility.prompts.length > 0 && !pendingPromptsAllUnanswerableHere(eligibility.prompts)))
+  ) {
     queue = true
   }
   if (
