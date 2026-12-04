@@ -55,3 +55,25 @@ it('drops the level when the model write settles on another model', () => {
   view.rerender({ model: select('model', 'sonnet', ['haiku', 'sonnet']), pending: NONE })
   expect(set).not.toHaveBeenCalled()
 })
+
+it('waits out an optimistic model shown while its write is pending', () => {
+  const set = vi.fn()
+  const view = renderHook(
+    ({ model, options, pending }) => useDeferredLiveEffort(model, options, pending, set),
+    {
+      initialProps: {
+        model: select('model', 'haiku', ['haiku', 'sonnet']),
+        options: NO_OPTIONS,
+        pending: NONE
+      }
+    }
+  )
+  act(() => view.result.current('sonnet', 'low'))
+  const sonnet = select('model', 'sonnet', ['haiku', 'sonnet'])
+  view.rerender({ model: sonnet, options: NO_OPTIONS, pending: PENDING })
+  view.rerender({ model: sonnet, options: NO_OPTIONS, pending: NONE })
+  expect(set).not.toHaveBeenCalled()
+  const effort = select('effort', 'high', ['low', 'high'])
+  view.rerender({ model: sonnet, options: [effort], pending: NONE })
+  expect(set).toHaveBeenCalledWith(effort, 'low')
+})

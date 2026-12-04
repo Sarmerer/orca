@@ -22,8 +22,8 @@ export function rememberLastShownEntries(
 }
 
 /**
- * What the picker shows: the last read while agents load, then the fresh read, with the last
- * models standing in only for agents still unread under the same catalog scope.
+ * What the picker shows: the last agents (their models unread) while agents load, then the fresh
+ * read, with the last models standing in only for agents still unread under the same catalog scope.
  */
 export function withLastShownEntries(
   live: AgentPickerEntry[] | null,
@@ -31,7 +31,8 @@ export function withLastShownEntries(
   last: LastShownEntries | undefined
 ): AgentPickerEntry[] {
   if (!live) {
-    return last?.entries ?? []
+    // Why unread: the catalog scope isn't known yet, so a re-paired host's old models never show.
+    return (last?.entries ?? []).map((entry) => ({ ...entry, catalogRead: 'pending' }))
   }
   if (!last || last.scope !== scope) {
     return live

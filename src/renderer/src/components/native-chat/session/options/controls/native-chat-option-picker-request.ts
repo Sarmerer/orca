@@ -1,4 +1,4 @@
-import { useLayoutEffect, type RefObject } from 'react'
+import { useLayoutEffect, useRef, type RefObject } from 'react'
 
 /** One opening of the picker, asked for by a slash command. */
 export type NativeChatOptionPickerRequest = {
@@ -17,19 +17,29 @@ export function requestedOptionControl(root: ParentNode, optionId: string): HTML
   )
 }
 
-/** Focuses a requested option once the picker's controls render; the search when it has none. */
+/**
+ * Focuses a requested option once its control renders; until then the search holds focus. The
+ * request stays until the control appears (a picked model's levels arrive after it) or the picker closes.
+ */
 export function useRequestedOptionFocus(
   body: RefObject<HTMLElement | null>,
   ready: boolean,
   optionId: string | null | undefined,
   onFocused: (() => void) | undefined
 ): void {
+  const searchFocused = useRef(false)
   useLayoutEffect(() => {
     const root = body.current
-    if (ready && optionId && root) {
-      const control = requestedOptionControl(root, optionId)
-      ;(control ?? root.querySelector<HTMLElement>('[cmdk-input]'))?.focus({ preventScroll: true })
-      onFocused?.()
+    if (!ready || !optionId || !root) {
+      return
     }
-  }, [body, ready, optionId, onFocused])
+    const control = requestedOptionControl(root, optionId)
+    if (control) {
+      control.focus({ preventScroll: true })
+      onFocused?.()
+    } else if (!searchFocused.current) {
+      searchFocused.current = true
+      root.querySelector<HTMLElement>('[cmdk-input]')?.focus({ preventScroll: true })
+    }
+  })
 }

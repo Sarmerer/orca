@@ -72,7 +72,13 @@ export function searchAgentPickerSetups(
   if (!words.length) {
     return []
   }
-  const matches: { setup: AgentPickerSetup; score: number }[] = []
+  // Why bounded: only the best `limit` matches are kept while scanning, so a wide catalog builds no extra rows.
+  const best: {
+    entry: AgentPickerEntry
+    model: AgentPickerModel
+    effort?: AgentPickerModel['efforts'][number]
+    score: number
+  }[] = []
   for (const entry of entries) {
     if (!entry.surfaces.length) {
       continue
@@ -105,27 +111,28 @@ export function searchAgentPickerSetups(
         if (values.some((value) => value === 0)) {
           continue
         }
-        const choices = resolveAgentChoiceLayers({
-          agent: entry.agent,
-          explicit: { model: model.id, ...(effort ? { options: { effort: effort.value } } : {}) },
-          argumentOwner: 'defaults'
-        })
-        matches.push({
-          setup: {
-            entry,
-            model,
-            choices,
-            label: [entry.label, model.label, effort?.label].filter(Boolean).join(' · ')
-          },
-          score: values.reduce((a, b) => a + b, 0)
-        })
+        const total = values.reduce((a, b) => a + b, 0)
+        // Kept in score order; an equal score stays after earlier ones, as a stable sort would.
+        const at = best.findIndex((match) => match.score < total)
+        if (at !== -1) {
+          best.splice(at, 0, { entry, model, effort, score: total })
+          best.length = Math.min(best.length, limit)
+        } else if (best.length < limit) {
+          best.push({ entry, model, effort, score: total })
+        }
       }
     }
   }
-  return matches
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit)
-    .map((match) => match.setup)
+  return best.map(({ entry, model, effort }) => ({
+    entry,
+    model,
+    choices: resolveAgentChoiceLayers({
+      agent: entry.agent,
+      explicit: { model: model.id, ...(effort ? { options: { effort: effort.value } } : {}) },
+      argumentOwner: 'defaults'
+    }),
+    label: [entry.label, model.label, effort?.label].filter(Boolean).join(' · ')
+  }))
 }
 
 /** The most rows one search shows: past a few screens, a longer query finds a model faster than scrolling. */
@@ -140,18 +147,21 @@ export function searchAgentPickerModels(
   if (!tokens(query).length) {
     return []
   }
-  // Why lazy: a named agent with a wide catalog would otherwise build rows the cap drops.
+  // Named agents share the rows, so one wide catalog can't crowd out another named agent.
+  const namedEntries = filterAgentPickerEntries(entries, query).filter(
+    (entry) => entry.surfaces.length
+  )
+  const share = Math.ceil(limit / Math.max(1, namedEntries.length))
   const named: AgentPickerSetup[] = []
-  for (const entry of filterAgentPickerEntries(entries, query)) {
-    if (!entry.surfaces.length) {
-      continue
-    }
+  for (const entry of namedEntries) {
+    let taken = 0
     for (const model of agentPickerModels(entry)) {
-      if (named.length >= limit) {
-        return named
+      if (taken >= share || named.length >= limit) {
+        break
       }
       if (!model.hidden) {
         named.push({ entry, model, choices: { model: model.id }, label: model.label })
+        taken += 1
       }
     }
   }

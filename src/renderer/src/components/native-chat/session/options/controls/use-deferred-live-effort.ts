@@ -23,20 +23,26 @@ export function useDeferredLiveEffort(
     if (!waiting) {
       return
     }
+    // Why wait out the write: the pill shows the picked model before the session reports its levels.
+    if (pendingIds.has(model.id)) {
+      waiting.written = true
+      return
+    }
     if ((model.fallbackModel ?? model.kind.currentValue) !== waiting.model) {
-      // Still on its way; once a write settles on another model (refused or replaced), the level goes.
-      if (pendingIds.has(model.id)) {
-        waiting.written = true
-      } else if (waiting.written) {
+      // A write that settled on another model (refused or replaced) drops the level.
+      if (waiting.written) {
         deferred.current = null
       }
       return
     }
-    deferred.current = null
     const effort = options.find((option) => option.id === 'effort')
+    if (!effort || effort.kind.type !== 'select') {
+      // The picked model's levels haven't arrived yet.
+      return
+    }
+    deferred.current = null
     if (
-      effort?.settable &&
-      effort.kind.type === 'select' &&
+      effort.settable &&
       effort.kind.currentValue !== waiting.effort &&
       effort.kind.choices.some((choice) => choice.value === waiting.effort)
     ) {

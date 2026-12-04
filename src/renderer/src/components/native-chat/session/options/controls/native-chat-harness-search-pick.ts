@@ -11,13 +11,15 @@ import type {
 export function mergeStagedSearchPick(
   staged: Readonly<Record<string, string>> | undefined,
   picked: Readonly<Record<string, string>>,
-  model: Pick<AgentPickerModel, 'efforts'>
+  model: Pick<AgentPickerModel, 'efforts' | 'chatEfforts'>
 ): Record<string, string> {
   const merged = { ...staged, ...picked }
+  // Chat-only levels (Claude's Ultracode) count: the switch lands in a chat.
+  const offered = [...model.efforts, ...(model.chatEfforts ?? [])]
   if (
     !picked.effort &&
     merged.effort &&
-    !model.efforts.some((effort) => effort.value === merged.effort)
+    !offered.some((effort) => effort.value === merged.effort)
   ) {
     delete merged.effort
   }

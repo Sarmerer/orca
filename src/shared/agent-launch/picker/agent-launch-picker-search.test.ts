@@ -1,4 +1,11 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { resolveAgentChoiceLayers } from '../choices/agent-choice-layers'
+import type * as layers from '../choices/agent-choice-layers'
+
+vi.mock('../choices/agent-choice-layers', async (actual) => {
+  const real = await actual<typeof layers>()
+  return { ...real, resolveAgentChoiceLayers: vi.fn(real.resolveAgentChoiceLayers) }
+})
 import {
   AGENT_PICKER_SEARCH_LIMIT,
   agentPickerSearchPattern,
@@ -23,9 +30,9 @@ it('highlights the words search matched, however the query is punctuated', () =>
 })
 
 it('bounds a named agent search however wide its catalog', () => {
-  const entry = (models: number): AgentPickerEntry => ({
-    agent: 'codex',
-    label: 'Codex',
+  const entry = (models: number, agent: 'codex' | 'opencode' = 'codex'): AgentPickerEntry => ({
+    agent,
+    label: `Wide ${agent}`,
     rows: [],
     surfaces: ['chat'],
     defaultSurface: 'chat',
@@ -35,7 +42,7 @@ it('bounds a named agent search however wide its catalog', () => {
       origin: 'probe',
       fetchedAt: 1,
       models: Array.from({ length: models }, (_, index) => ({
-        id: `provider/model-${index}`,
+        id: `${agent}/model-${index}`,
         label: `Model ${index}`,
         isDefault: false,
         efforts: []
@@ -45,5 +52,11 @@ it('bounds a named agent search however wide its catalog', () => {
   })
   expect(searchAgentPickerModels([entry(200)], 'codex')).toHaveLength(AGENT_PICKER_SEARCH_LIMIT)
   expect(searchAgentPickerModels([entry(2000)], 'codex')).toHaveLength(AGENT_PICKER_SEARCH_LIMIT)
+  // A wide catalog builds only the rows it shows.
+  vi.mocked(resolveAgentChoiceLayers).mockClear()
   expect(searchAgentPickerModels([entry(2000)], 'model')).toHaveLength(24)
+  expect(vi.mocked(resolveAgentChoiceLayers).mock.calls.length).toBeLessThanOrEqual(24)
+  // Two named agents share the rows, so the narrow one isn't crowded out.
+  const both = searchAgentPickerModels([entry(2000), entry(5, 'opencode')], 'wide')
+  expect(both.filter((row) => row.entry.agent === 'opencode')).toHaveLength(5)
 })

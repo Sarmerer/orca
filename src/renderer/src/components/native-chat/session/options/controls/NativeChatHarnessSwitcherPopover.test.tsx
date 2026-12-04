@@ -80,9 +80,12 @@ function Harness({
   setOption,
   picked = null,
   accept = true,
-  pickerRequest
+  pickerRequest,
+  lateOptions = NO_OPTIONS
 }: {
   pickerRequest?: { id: string; consume: () => void }
+  /** Options the session reports after the picker opened. */
+  lateOptions?: SessionOptionDescriptor[]
   onCommitRows: (rows: string) => void
   onSwitch?: (agent: string, options?: Readonly<Record<string, string>>) => void
   /** A saved pick of another agent, as the composer reports it. */
@@ -97,16 +100,19 @@ function Harness({
     agent: 'claude',
     snapshot: [modelOption('Sonnet 5.5', MODELS.claude), ...options]
   })
+  // A pick of the running agent clears a saved pick of another, as the composer draft does.
+  const [pick, setPick] = useState(picked)
+  const snapshot = [...state.snapshot, ...lateOptions]
   const surface: SessionOptionsSurface = {
-    getSnapshot: () => state.snapshot,
+    getSnapshot: () => snapshot,
     subscribe: () => () => {},
     setOption: setOption ?? (async () => ({ ok: true, snapshot: state.snapshot })),
     invokeAction: async () => ({ ok: true, snapshot: state.snapshot })
   }
   const harnessSwitch: NativeChatHarnessSwitchControl = {
     activeAgent: state.agent,
-    selectedAgent: picked?.agent ?? state.agent,
-    pendingSwitch: picked,
+    selectedAgent: pick?.agent ?? state.agent,
+    pendingSwitch: pick,
     switching: false,
     entries,
     // An idle chat switches at once, before the new session reports its options.
@@ -114,6 +120,10 @@ function Harness({
       onSwitch(agent, switchOptions)
       if (!accept) {
         return false
+      }
+      if (pick && agent === state.agent) {
+        setPick(null)
+        return true
       }
       setState({ agent, snapshot: [modelOption('', [])] })
       return true
@@ -137,7 +147,7 @@ function Harness({
       >
         <NativeChatSessionOptionPickers
           surface={surface}
-          snapshot={state.snapshot}
+          snapshot={snapshot}
           isWorking={false}
           harnessSwitch={harnessSwitch}
           pickerRequest={pickerRequest}
@@ -414,4 +424,58 @@ it("focuses a slash command's option on a cold open, once its control renders", 
     )
   })
   expect(document.activeElement?.closest('[data-option-id="effort"]')).toBeTruthy()
+})
+
+const EFFORT: SessionOptionDescriptor = {
+  id: 'effort',
+  category: 'thought_level',
+  label: 'Effort',
+  transport: 'agent-session',
+  settable: true,
+  valueSource: 'reported',
+  kind: {
+    type: 'select',
+    currentValue: 'high',
+    choices: [
+      { value: 'low', label: 'Low' },
+      { value: 'high', label: 'High' }
+    ]
+  }
+}
+
+it('keeps the session list and its typed search when agents arrive after a cold open', () => {
+  const view = render(<Harness onCommitRows={noop} entries={[]} />)
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'opus' } })
+  // The live agent's entry arrives with its models still loading, then they land.
+  const loading = { ...entry('claude', 'Claude'), catalogRead: 'pending' as const }
+  view.rerender(<Harness onCommitRows={noop} entries={[loading]} />)
+  view.rerender(<Harness onCommitRows={noop} />)
+  expect(screen.getByRole<HTMLInputElement>('combobox').value).toBe('opus')
+})
+
+it('focuses a requested option that renders after the picker opened, not only one there at open', async () => {
+  const request = { id: 'effort', consume: noop }
+  // A cold open lists the session's own options, whose levels arrive after its model.
+  const view = render(<Harness onCommitRows={noop} entries={[]} pickerRequest={request} />)
+  expect(document.activeElement?.closest('[data-option-id="effort"]')).toBeNull()
+  await act(async () => {
+    view.rerender(
+      <Harness onCommitRows={noop} entries={[]} pickerRequest={request} lateOptions={[EFFORT]} />
+    )
+  })
+  expect(document.activeElement?.closest('[data-option-id="effort"]')).toBeTruthy()
+})
+
+it('clears the search when Cancel returns the pane to the running agent', async () => {
+  render(<Harness onCommitRows={noop} picked={{ agent: 'codex' }} />)
+  await act(async () => {
+    fireEvent.change(screen.getByPlaceholderText('Search all models and agents…'), {
+      target: { value: 'GPT' }
+    })
+  })
+  expect(document.querySelector('[data-match]')).toBeTruthy()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  })
+  expect(document.querySelector('[data-match]')).toBeNull()
 })

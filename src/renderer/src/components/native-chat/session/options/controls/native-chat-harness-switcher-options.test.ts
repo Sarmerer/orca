@@ -98,3 +98,16 @@ it("drops a staged level the search result's model doesn't offer, and keeps one 
     mergeStagedSearchPick(staged, { model: 'gpt-5.5', effort: 'high' }, efforts('high'))
   ).toEqual({ model: 'gpt-5.5', effort: 'high' })
 })
+
+it('keeps a staged chat-only level the result model offers in chat', () => {
+  expect(
+    mergeStagedSearchPick(
+      { model: 'opus', effort: 'ultracode' },
+      { model: 'opus-5.5' },
+      {
+        efforts: [{ value: 'high', label: 'High' }],
+        chatEfforts: [{ value: 'ultracode', label: 'Ultracode' }]
+      }
+    )
+  ).toEqual({ model: 'opus-5.5', effort: 'ultracode' })
+})

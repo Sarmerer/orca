@@ -113,7 +113,13 @@ function HarnessSwitcherBody({
     : null
   const showingLiveActive = currentPaneAgent === harnessSwitch.activeAgent
   // Why kept for the open: a list that swaps when the catalog lands would drop what the user typed.
-  const [openedOnSession] = useState(() => !paneEntry || catalogUnread(paneEntry))
+  const [openedOnSession] = useState(
+    () =>
+      Boolean(pending) ||
+      !paneEntry ||
+      catalogUnread(paneEntry) ||
+      paneEntry.catalog.origin === 'unknown'
+  )
   // The live chat lists its session's own models while the launch catalog is unread, empty or needs a CLI update.
   const liveFromSession =
     showingLiveActive &&
@@ -121,22 +127,20 @@ function HarnessSwitcherBody({
     (Boolean(cliUpdate) ||
       openedOnSession ||
       !paneEntry ||
-      catalogUnread(paneEntry) ||
       agentPickerModels(paneEntry).length === 0)
   const refused = () => {
     if (isTuiAgent(harnessSwitch.selectedAgent)) {
       onSelectPane(harnessSwitch.selectedAgent)
     }
   }
-  // A pane change remounts the search input empty, so the shared query clears with it.
-  const showPane = (next: TuiAgent) => {
-    if (next !== currentPaneAgent) {
-      setSearchQuery('')
-    }
-    onSelectPane(next)
+  // Any pane change (rail, search pick, Cancel) remounts the input empty; the shared query clears with it.
+  const [queryPane, setQueryPane] = useState(currentPaneAgent)
+  if (queryPane !== currentPaneAgent) {
+    setQueryPane(currentPaneAgent)
+    setSearchQuery('')
   }
   const selectRailAgent = (next: TuiAgent) => {
-    showPane(next)
+    onSelectPane(next)
     commitHarnessRailPick(next, harnessSwitch, chatEntries, onNotePick, refused)
   }
   // The live chat's own controls are usable at once, so only another agent's pane waits on its models.
@@ -184,7 +188,7 @@ function HarnessSwitcherBody({
     onPick: (result, close) => {
       onNotePick()
       const picked = switchOptionsFromChoices(result.choices) ?? {}
-      showPane(result.entry.agent)
+      onSelectPane(result.entry.agent)
       if (result.entry.agent === harnessSwitch.activeAgent) {
         // The live chat's own model and level are written in place, which drops another agent's pick.
         applyLiveSearchPick(picked, model, options, setLiveOption, onDeferLiveEffort)

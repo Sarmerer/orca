@@ -21,7 +21,10 @@ const codex = (read: AgentPickerEntry['catalogRead'], models: string[]): AgentPi
 it('stands the last models in only for an unread agent under the same catalog scope', () => {
   const last = { entries: [codex('settled', ['gpt-old'])], scope: 'host-1' }
   const unread = [codex('pending', [])]
-  expect(withLastShownEntries(null, null, last)).toBe(last.entries)
+  // While agents load the scope is unknown, so the last agents show with their models unread.
+  expect(withLastShownEntries(null, null, last).map((entry) => entry.catalogRead)).toEqual([
+    'pending'
+  ])
   expect(withLastShownEntries(unread, 'host-1', last)[0].catalog).toBe(last.entries[0].catalog)
   expect(withLastShownEntries(unread, 'host-1-repaired', last)).toBe(unread)
   expect(withLastShownEntries([], 'host-1', last)).toEqual([])
