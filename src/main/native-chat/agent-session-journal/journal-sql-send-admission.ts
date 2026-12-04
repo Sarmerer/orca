@@ -153,6 +153,7 @@ export function applyJournalSqlSendAdmission(
   const settleCarried = () =>
     settleJournalDomainCarriedCards(db, scope, id, carried, { fence: input.fence, savedAt })
   let queue = false
+  let queuedEditHeld = false
   if (operation.fromAgent || !pendingPromptsAllUnanswerableHere(eligibility.prompts)) {
     queue = eligibility.prompts.length > 0 || eligibility.work.working() || !!eligibility.pending
     if (!queue && operation.fromAgent) {
@@ -178,6 +179,7 @@ export function applyJournalSqlSendAdmission(
         return empty(next)
       }
       queue = next.card !== null
+      queuedEditHeld = next.card !== null && next.editHeld === true
     }
   }
   // A message for another agent waits as a card, whose dispatch switches agents right before it.
@@ -194,6 +196,16 @@ export function applyJournalSqlSendAdmission(
   }
   if (input.submissionTag !== undefined) {
     if (queue) {
+      if (queuedEditHeld) {
+        return empty({
+          kind: 'refused',
+          refusal: refuse(
+            'agent_session_conflict',
+            { reason: 'claimConflicted' },
+            'A queued message is currently being edited.'
+          )
+        })
+      }
       return superseded()
     }
     const existingTag = db

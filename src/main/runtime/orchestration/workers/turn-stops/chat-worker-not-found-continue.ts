@@ -220,16 +220,16 @@ async function attemptAutoContinue(
             : new ContinuationBudgetSpentError()
         }
         const guard = createPreflightGuard(isLiveChat)
+        const readOpts = { signal: guard.signal }
         const stopObserving = host.observeJournalPublications(sessionId, guard.check)
         const stopDispatch = db.onDispatchChange(dispatchId, guard.check)
         try {
           // Durable journal check: survives report-write failures or crashes after send admission.
           const { messageId: acceptedBefore } = await guard.race(
-            journal.reads.input({
-              kind: 'submission-with-tag',
-              fingerprint: continueFingerprint,
-              tag: dispatchHex
-            })
+            journal.reads.input(
+              { kind: 'submission-with-tag', fingerprint: continueFingerprint, tag: dispatchHex },
+              readOpts
+            )
           )
           if (!isDispatchCurrent()) {
             throw new RestartContinuationSupersededError()
@@ -246,11 +246,11 @@ async function attemptAutoContinue(
                 shouldRetry: () => (guard.check(), !guard.signal.aborted),
                 maxAttempts: 2
               }),
-              journal.reads.item(request.id),
-              journal.reads.newestTurn(),
-              journal.reads.runningTurn(),
-              journal.reads.pendingSubmissions(),
-              journal.queuedMessages.userStopInForce()
+              journal.reads.item(request.id, readOpts),
+              journal.reads.newestTurn(readOpts),
+              journal.reads.runningTurn(readOpts),
+              journal.reads.pendingSubmissions(readOpts),
+              journal.queuedMessages.userStopInForce(readOpts)
             ])
           )
           if (guard.signal.aborted) {
@@ -274,12 +274,12 @@ async function attemptAutoContinue(
             pending.length > 0
           if (
             superseded ||
-            (userStop !== null && !(await guard.race(sentSinceStop(journal, userStop))))
+            (userStop !== null && !(await guard.race(sentSinceStop(journal, userStop, readOpts))))
           ) {
             throw new RestartContinuationSupersededError()
           }
           const { answer: sentAfter } = await guard.race(
-            journal.reads.input({ kind: 'sent-after', sequence: failedTurn.sequence })
+            journal.reads.input({ kind: 'sent-after', sequence: failedTurn.sequence }, readOpts)
           )
           if (sentAfter) {
             throw new RestartContinuationSupersededError()

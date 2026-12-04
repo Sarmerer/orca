@@ -19,7 +19,10 @@ import { readJournalDomainQueuePauseContext } from './journal-domain-queue-pause
 import { JournalSqlScope } from './journal-sql-scope'
 import { JournalSqlStatusContext } from './journal-sql-status-context'
 import { readJournalSqlTurnUsageLimit } from './journal-sql-status-cuts'
-import { queuePauseHoldingInContext } from './queued-messages/queued-message-pause'
+import {
+  queuePauseHoldingInContext,
+  type QueuePauseContext
+} from './queued-messages/queued-message-pause'
 import { assertQueuedCardConsumable } from './queued-messages/journal-queue-mail-eligibility'
 import { QueuedMessageNotOwedError } from './queued-messages/queued-message-consume-error'
 import type { QueuedMessageRow } from './queued-messages/queued-message-table'
@@ -43,7 +46,12 @@ type JournalDomainQueueSelection = {
 }
 
 export type JournalDomainQueuePick =
-  | { kind: 'selected'; card: QueuedMessageRow | null; owed?: QueuedMessageOwed }
+  | {
+      kind: 'selected'
+      card: QueuedMessageRow | null
+      owed?: QueuedMessageOwed
+      editHeld?: boolean
+    }
   | { kind: 'needs-custody'; source: AgentMessageSource }
 
 /** Current ordered cards and exact edit holds are selected on one snapshot, a bounded page at a time. */
@@ -84,73 +92,61 @@ export function nextJournalDomainQueueCard(
     if (rows.length === 0) {
       return { kind: 'selected', card: null }
     }
-    const entries = rows.map((row) => ({
-      row,
-      card: readJournalDomainQueueRow(target.sessionId, row).card
-    }))
-    const hasWaitingUnheld = entries.some(
-      ({ card }) => card.state === 'waiting' && card.holdReason === null
-    )
-    const hasWaitingMail =
-      hasWaitingUnheld &&
-      entries.some(
-        ({ card }) =>
-          card.state === 'waiting' &&
-          card.holdReason === null &&
-          orchestrationMailNotice(card.body.from)
-      )
-    // Skip pause derivation on returned/held-only pages, and only resolve usage limits when mail cards need mailRuns.
-    const context = hasWaitingUnheld
-      ? readJournalDomainQueuePauseContext(
+    const resolveCachedUsageLimit = (turnItemId: string): boolean => {
+      if (turnItemId === selection.knownNonUsageLimitTurnItemId) {
+        return false
+      }
+      if (cachedUsageLimit?.turnItemId !== turnItemId) {
+        cachedUsageLimit = {
+          turnItemId,
+          value:
+            readJournalSqlTurnUsageLimit(
+              new JournalSqlStatusContext(new JournalSqlScope(db, target.sessionId, target.epoch)),
+              turnItemId
+            ) !== null
+        }
+      }
+      return cachedUsageLimit.value
+    }
+    let context: QueuePauseContext | undefined
+    let contextHasUsageLimit = false
+    for (const row of rows) {
+      if (automatic && row.edit_held) {
+        return { kind: 'selected', card: null }
+      }
+      if (row.state !== 'waiting') {
+        after = { position: Number(row.position), messageId: String(row.message_id) }
+        continue
+      }
+      const { card } = readJournalDomainQueueRow(target.sessionId, row)
+      after = { position: card.position, messageId: card.messageId }
+      if (card.holdReason !== null) {
+        continue
+      }
+      const mail = orchestrationMailNotice(card.body.from)
+      if (!context || (mail && !contextHasUsageLimit)) {
+        contextHasUsageLimit = Boolean(mail)
+        context = readJournalDomainQueuePauseContext(
           db,
           target,
           selection.reopenFloor,
-          rows.map((row) => String(row.message_id)),
+          rows.map((r) => String(r.message_id)),
           {
             ...(pauseHead
               ? {
                   head: pauseHead,
                   clearMembers: new Set(
-                    rows.filter((row) => row.clear_member).map((row) => String(row.message_id))
+                    rows.filter((r) => r.clear_member).map((r) => String(r.message_id))
                   )
                 }
               : {}),
-            resolveUsageLimit: hasWaitingMail
-              ? (turnItemId) => {
-                  if (turnItemId === selection.knownNonUsageLimitTurnItemId) {
-                    return false
-                  }
-                  if (cachedUsageLimit?.turnItemId !== turnItemId) {
-                    cachedUsageLimit = {
-                      turnItemId,
-                      value:
-                        readJournalSqlTurnUsageLimit(
-                          new JournalSqlStatusContext(
-                            new JournalSqlScope(db, target.sessionId, target.epoch)
-                          ),
-                          turnItemId
-                        ) !== null
-                    }
-                  }
-                  return cachedUsageLimit.value
-                }
-              : () => undefined
+            resolveUsageLimit: mail ? resolveCachedUsageLimit : () => undefined
           }
         )
-      : null
-    for (const { row, card } of entries) {
-      if (automatic && row.edit_held) {
-        return { kind: 'selected', card: null }
       }
-      after = { position: card.position, messageId: card.messageId }
-      if (
-        card.state !== 'waiting' ||
-        card.holdReason !== null ||
-        (context !== null && queuePauseHoldingInContext(context, card))
-      ) {
+      if (queuePauseHoldingInContext(context, card)) {
         continue
       }
-      const mail = orchestrationMailNotice(card.body.from)
       const joins = card.deliveryMode === 'steer' || (mail && selection.mailJoinsTurn !== false)
       if (steer && (card.body.command || !joins)) {
         continue
@@ -175,7 +171,7 @@ export function nextJournalDomainQueueCard(
           continue
         }
       }
-      return { kind: 'selected', card, owed }
+      return { kind: 'selected', card, owed, ...(row.edit_held ? { editHeld: true } : {}) }
     }
     if (rows.length < 64) {
       return { kind: 'selected', card: null }

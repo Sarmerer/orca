@@ -129,9 +129,8 @@ export class AcpTimelineTranslator {
     acpAuthenticationRequired(this.dialect, error)
 
   /** Return the agent's refusal before turn open; afterward the error belongs to `promptFailed`. */
-  promptRefused(clientMessageId: string, error: AcpAgentError): string | null {
-    return this.prompts.refuse(clientMessageId) ? acpPromptErrorDetail(this.dialect, error) : null
-  }
+  promptRefused = (clientMessageId: string, error: AcpAgentError): string | null =>
+    this.prompts.refuse(clientMessageId) ? acpPromptErrorDetail(this.dialect, error) : null
 
   private finishPrompt(clientMessageId: string, ending: AcpTurnEnding): ProviderTimelineEvent[] {
     const prompt = this.prompts.current
@@ -151,22 +150,18 @@ export class AcpTimelineTranslator {
 
   finishLoad = (): ProviderTimelineEvent[] => this.context.finishLoad()
 
-  reconcileSubagent(
+  reconcileSubagent = (
     id: string,
     state: NativeChatSubagentState,
     at: number
-  ): ProviderTimelineEvent[] {
-    return this.subagents.reconcile(id, state, this.options.sessionId, at)
-  }
+  ): ProviderTimelineEvent[] => this.subagents.reconcile(id, state, this.options.sessionId, at)
 
   /** Provisionally settle missing tasks; later provider endings may revise the outcome. */
   reconcileBackgroundTask = (taskId: string): ProviderTimelineEvent[] =>
     this.backgroundTasks.reconcile(taskId, this.options.sessionId)
 
-  sessionEvent(event: AcpSessionEvent, at: number): ProviderTimelineEvent[] {
-    const params = event.kind === 'known' ? event.notification : event.raw
-    return this.notification('session/update', params, at)
-  }
+  sessionEvent = (event: AcpSessionEvent, at: number): ProviderTimelineEvent[] =>
+    this.notification('session/update', event.kind === 'known' ? event.notification : event.raw, at)
 
   notification(method: string, params: unknown, at: number): ProviderTimelineEvent[] {
     if (this.ownership.disposed) {
@@ -233,11 +228,7 @@ export class AcpTimelineTranslator {
     if (settledCommand || this.prompts.absorbCompaction(owner.turn, extension, update)) {
       return events
     }
-    const failureExt = this.failures.replyStream.blocksNotification(
-      turn,
-      standard?.update,
-      extension
-    )
+    const failureExt = this.failures.replyStream.blocksNotification(turn, update, extension)
       ? undefined
       : extension
     events.push(...this.failures.notification(turn, failureExt))

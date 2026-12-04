@@ -92,7 +92,8 @@ export type JournalInputAnswer<K extends JournalInputRead['kind']> =
     : never
 
 export type JournalInputReader = <K extends JournalInputRead['kind']>(
-  operation: Extract<JournalInputRead, { kind: K }>
+  operation: Extract<JournalInputRead, { kind: K }>,
+  options?: { signal?: AbortSignal }
 ) => Promise<JournalInputAnswer<K>>
 
 /** Detaches a value from its storage before it leaves the read; memory answers are already plain. */

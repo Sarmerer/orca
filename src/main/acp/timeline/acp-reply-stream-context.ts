@@ -9,21 +9,23 @@ type CodeFence = { char: '`' | '~'; length: number }
 type LinePhase = 'indent' | 'fence' | 'opener-info' | 'closer-trail' | 'text'
 
 type ReplyStreamState = {
+  messageId?: string
   atLineStart: boolean
+  pendingCr: boolean
   openFence: CodeFence | null
   phase: LinePhase
-  indent: number
   fenceChar: '`' | '~' | null
   fenceLen: number
   openerInvalidBacktick: boolean
 }
 
-function createState(): ReplyStreamState {
+function createState(messageId?: string): ReplyStreamState {
   return {
+    ...(messageId !== undefined ? { messageId } : {}),
     atLineStart: true,
+    pendingCr: false,
     openFence: null,
     phase: 'indent',
-    indent: 0,
     fenceChar: null,
     fenceLen: 0,
     openerInvalidBacktick: false
@@ -33,7 +35,6 @@ function createState(): ReplyStreamState {
 function resetLine(state: ReplyStreamState): void {
   state.atLineStart = true
   state.phase = 'indent'
-  state.indent = 0
   state.fenceChar = null
   state.fenceLen = 0
   state.openerInvalidBacktick = false
@@ -76,16 +77,13 @@ function finishLine(state: ReplyStreamState): void {
 function stepChar(state: ReplyStreamState, ch: string): void {
   state.atLineStart = false
   if (state.phase === 'indent') {
-    if (ch === ' ' && state.indent < 3) {
-      state.indent += 1
-    } else if (ch === '`' || ch === '~') {
-      if (state.openFence === null || ch === state.openFence.char) {
-        state.phase = 'fence'
-        state.fenceChar = ch
-        state.fenceLen = 1
-      } else {
-        state.phase = 'text'
-      }
+    if (ch === ' ' || ch === '\t') {
+      return
+    }
+    if ((ch === '`' || ch === '~') && (state.openFence === null || ch === state.openFence.char)) {
+      state.phase = 'fence'
+      state.fenceChar = ch
+      state.fenceLen = 1
     } else {
       state.phase = 'text'
     }
@@ -101,7 +99,7 @@ function stepChar(state: ReplyStreamState, ch: string): void {
       return
     }
     state.phase =
-      state.fenceLen >= state.openFence.length && (ch === ' ' || ch === '\t' || ch === '\r')
+      state.fenceLen >= state.openFence.length && (ch === ' ' || ch === '\t')
         ? 'closer-trail'
         : 'text'
     return
@@ -112,9 +110,18 @@ function stepChar(state: ReplyStreamState, ch: string): void {
     }
     return
   }
-  if (state.phase === 'closer-trail' && ch !== ' ' && ch !== '\t' && ch !== '\r') {
+  if (state.phase === 'closer-trail' && ch !== ' ' && ch !== '\t') {
     state.phase = 'text'
   }
+}
+
+function nextLineBreak(text: string, from: number): number {
+  const lf = text.indexOf('\n', from)
+  const cr = text.indexOf('\r', from)
+  if (lf === -1) {
+    return cr
+  }
+  return cr === -1 || lf < cr ? lf : cr
 }
 
 export class AcpReplyStreamContext {
@@ -123,7 +130,7 @@ export class AcpReplyStreamContext {
   constructor(private readonly enabled: boolean) {}
 
   /** True when the chunk continues an assistant line or sits inside an unclosed fenced code block. */
-  blocksReplyNotice(turn: string, text: string): boolean {
+  blocksReplyNotice(turn: string, text: string, messageId?: string): boolean {
     if (!this.enabled) {
       return false
     }
@@ -131,9 +138,12 @@ export class AcpReplyStreamContext {
     if (!state) {
       return false
     }
+    if (messageId !== undefined && state.messageId !== undefined && state.messageId !== messageId) {
+      return false
+    }
     const startsWithNewline = text.startsWith('\n') || text.startsWith('\r')
     if (state.openFence !== null) {
-      return !(startsWithNewline && lineClosesFence(state))
+      return state.pendingCr || !(startsWithNewline && lineClosesFence(state))
     }
     if (state.atLineStart) {
       return false
@@ -162,7 +172,7 @@ export class AcpReplyStreamContext {
     ) {
       return false
     }
-    return this.blocksReplyNotice(turn, update.content.text)
+    return this.blocksReplyNotice(turn, update.content.text, update.messageId ?? undefined)
   }
 
   observeUpdate(turn: string | undefined, update: SessionUpdate | undefined): void {
@@ -170,7 +180,7 @@ export class AcpReplyStreamContext {
       return
     }
     if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
-      this.observeText(turn, update.content.text)
+      this.observeText(turn, update.content.text, update.messageId ?? undefined)
     } else if (
       update.sessionUpdate === 'agent_thought_chunk' ||
       update.sessionUpdate === 'tool_call' ||
@@ -181,27 +191,45 @@ export class AcpReplyStreamContext {
     }
   }
 
-  observeText(turn: string, text: string): void {
+  observeText(turn: string, text: string, messageId?: string): void {
     if (!this.enabled || text.length === 0) {
       return
     }
     let state = this.turns.get(turn)
-    if (!state) {
-      state = createState()
+    if (
+      !state ||
+      (messageId !== undefined && state.messageId !== undefined && state.messageId !== messageId)
+    ) {
+      state = createState(messageId)
       this.turns.set(turn, state)
+    } else if (messageId !== undefined) {
+      state.messageId = messageId
     }
     for (let i = 0; i < text.length;) {
+      if (state.pendingCr) {
+        state.pendingCr = false
+        if (text[i] === '\n') {
+          i += 1
+          continue
+        }
+      }
       if (state.phase === 'text') {
-        const nl = text.indexOf('\n', i)
+        const nl = nextLineBreak(text, i)
         if (nl === -1) {
           return
         }
         finishLine(state)
+        if (text[nl] === '\r') {
+          state.pendingCr = true
+        }
         i = nl + 1
         continue
       }
       const ch = text[i]!
-      if (ch === '\n') {
+      if (ch === '\r') {
+        finishLine(state)
+        state.pendingCr = true
+      } else if (ch === '\n') {
         finishLine(state)
       } else {
         stepChar(state, ch)

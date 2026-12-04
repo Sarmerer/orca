@@ -302,6 +302,9 @@ describe('Antigravity failed-turn row for a Google API error', () => {
       ['```\n', warning, '\n```'],
       ['```text', `\n${warning}`, '\n```'],
       [`${longFence}\n`, warning, `\n${longFence}`],
+      ['foo\r```\r', warning, '\r```'],
+      ['```\r', `\n${warning}`, '\r\n```'],
+      ['- item\n    ```\n', `    ${warning}`, '\n    ```'],
       ['The server returned ', warning, ' yesterday.'],
       ['> ', warning]
     ]) {
@@ -313,12 +316,53 @@ describe('Antigravity failed-turn row for a Google API error', () => {
     for (const chunks of [
       ['```\nfoo\n```', `\n${warning}\n`],
       [`\`\`\`\nfoo\n\`\`\`${' '.repeat(30)}\n`, `\n${warning}\n`],
-      [`\`\`\`\nfoo\n\`\`\`${' '.repeat(30)}`, `\n${warning}\n`]
+      [`\`\`\`\nfoo\n\`\`\`${' '.repeat(30)}`, `\n${warning}\n`],
+      ['```\rfoo\r```\r', warning],
+      ['```\r\nfoo\r\n```\r', `\n${warning}`]
     ]) {
       const afterClosedFence = runChunks(chunks)
       expect(afterClosedFence.rows).toHaveLength(1)
       expect(afterClosedFence.turnEnd).toMatchObject({ type: 'turn.end', outcome: 'failure' })
     }
+
+    // Distinct ACP messageIds within one turn do not bleed mid-line/fence state across messages.
+    const multiMsg = new AcpTimelineTranslator({
+      sessionId: 'root',
+      dialect: ANTIGRAVITY_ACP_DIALECT,
+      agentName: 'Antigravity'
+    })
+    multiMsg.openPrompt('prompt-1', 1)
+    multiMsg.notification(
+      'session/update',
+      {
+        sessionId: 'root',
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          messageId: 'msg-1',
+          content: { type: 'text', text: 'Checking...' }
+        }
+      },
+      2
+    )
+    const errEvents = multiMsg.notification(
+      'session/update',
+      {
+        sessionId: 'root',
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          messageId: 'msg-2',
+          content: { type: 'text', text: warning }
+        }
+      },
+      3
+    )
+    expect(errEvents.some((e) => e.type === 'item.update' && e.body.kind === 'status')).toBe(true)
+    expect(
+      multiMsg
+        .promptResult('prompt-1', { stopReason: 'end_turn' }, 4)
+        .find((e) => e.type === 'turn.end')
+    ).toMatchObject({ outcome: 'failure' })
+    multiMsg.dispose()
 
     // Dialects without reply-notice classification skip reply-stream scanning completely.
     const plainLane = new AcpTimelineTranslator({ sessionId: 'root', agentName: 'Plain' })

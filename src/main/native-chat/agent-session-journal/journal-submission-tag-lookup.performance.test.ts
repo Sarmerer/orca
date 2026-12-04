@@ -356,5 +356,40 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       })
     ).toEqual({ kind: 'selected', card: null })
     expect(preparedSql.some((sql) => sql.includes('journal_items'))).toBe(false)
+
+    // Lazy card decoding: with 64 waiting cards and an edit lease on card 1, automatic selection decodes 0 card bodies.
+    realPrepare('DELETE FROM journal_queue_cards WHERE session_id=? AND epoch=?').run(
+      SESSION,
+      EPOCH
+    )
+    const insertWaiting = realPrepare(
+      `INSERT INTO journal_queue_cards(
+        session_id, epoch, message_id, revision, state, position, payload_json, item_owner_json
+      ) VALUES (?, ?, ?, 1, 'waiting', ?, ?, '{"fence":1}')`
+    )
+    for (let i = 1; i <= 64; i++) {
+      insertWaiting.run(SESSION, EPOCH, `wait-${i}`, i, i === 1 ? cardPayload : 'NOT_VALID_JSON')
+    }
+    realPrepare(
+      `INSERT INTO journal_edit_leases(session_id, epoch, owner_id, caller_key, edit_id, message_id, card_revision, expires_at)
+       VALUES (?, ?, 'owner-1', 'caller-1', 'edit-1', 'wait-1', 1, ?)`
+    ).run(SESSION, EPOCH, 1_800_000_000_000)
+    // Automatic selection returns null before decoding any of the 64 rows (invalid JSON in cards 2..64 would throw if decoded).
+    expect(
+      nextJournalDomainQueueCard(database, target, {
+        reopenFloor: null,
+        now: 1_700_000_000_000,
+        automatic: true,
+        steer: false
+      })
+    ).toEqual({ kind: 'selected', card: null })
+    // Manual selection picks card 1 (flagging editHeld) without decoding cards 2..64.
+    const manualPick = nextJournalDomainQueueCard(database, target, {
+      reopenFloor: null,
+      now: 1_700_000_000_000,
+      automatic: false,
+      steer: false
+    })
+    expect(manualPick).toMatchObject({ kind: 'selected', editHeld: true })
   }
 })
