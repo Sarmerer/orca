@@ -308,6 +308,8 @@ export class StructuredAgentSessionHost {
   mailObservation = this.reads.mailObservation
   holdMailSources = this.reads.holdMailSources
   wakeQueuedMessages = (sessionId: string) => this.queued.refresh(sessionId)
+  /** A dispatch changed: picks that waited on a chat's owed work look again. */
+  wakePicksWaitingOnWork = () => this.queued.wakePicksWaitingOnWork()
 
   private readonly startJournal = structuredAgentStartJournal(() => this.deps, this.conversation)
   captureAgentStartDestination = this.startJournal.captureAgentStartDestination

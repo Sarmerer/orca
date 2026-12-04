@@ -50,6 +50,36 @@ it('leaves a pick unclaimed while its chat owes work, then switches once the wor
   expect(current.store.getRecord(SESSION)?.provider).toBe('codex')
 })
 
+it('wakes a pick that waited on a dispatch once the dispatch settles with no chat event', async () => {
+  let dispatchOpen = true
+  rig = await createQueuedMessageTestRig({
+    agent: 'claude',
+    restartable: true,
+    hostDeps: {
+      isProviderSwitchReleased: () => true,
+      resolveSwitchAccountHome: async () => codexHome,
+      hasOpenDispatch: () => dispatchOpen
+    }
+  })
+  const current = rig
+  const first = await current.workingSend()
+  await current.settleAccepted(first, 'first')
+  const before = current.dispatch.mock.calls.length
+  const picked = await current.send('On Codex', undefined, { targetSelection: { agent: 'codex' } })
+    .result
+  expect(picked).toMatchObject({ ok: true, value: { queued: {} } })
+  // ast-grep-ignore: test-no-real-time-wait -- the pick must be seen waiting before the dispatch settles.
+  await new Promise((resolve) => setTimeout(resolve, 300))
+
+  dispatchOpen = false
+  // ast-grep-ignore: test-no-real-time-wait -- proving no claim happens needs a window for one to.
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  expect(current.dispatch.mock.calls).toHaveLength(before)
+  current.host.wakePicksWaitingOnWork()
+  await eventually(() => expect(current.dispatch.mock.calls).toHaveLength(before + 1))
+  expect(current.store.getRecord(SESSION)?.provider).toBe('codex')
+})
+
 it('keeps a claimed pick on the card a restart returns its send to', async () => {
   const resolveSwitchAccountHome = vi.fn(() => new Promise<typeof codexHome>(() => {}))
   rig = await createQueuedMessageTestRig({

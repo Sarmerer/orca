@@ -6,6 +6,7 @@ import type { OrchestrationDb } from '../../orchestration/db/orchestration-db'
 import type { AgentActivityOrchestrationResult } from '../../../../shared/rpc-contract/agent-activity/agent-activity-params'
 import { createAgentOrchestrationChangeNotice } from './agent-orchestration-change-notice'
 import { AgentOrchestrationSnapshotRevision } from './agent-orchestration-snapshot-revision'
+import { getStructuredAgentSessionHost } from '../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
 
 // Keyed by runtime, not a field: the database can open while the runtime is still constructing.
 const runtimesWatchingAutoReleaseSetting = new WeakSet<object>()
@@ -50,6 +51,7 @@ export abstract class OrcaRuntimeWithOrchestrationDatabaseBinding extends OrcaRu
         return
       }
       this.workerTurnStopReportDeps.usageLimitStall?.retire(dispatchId)
+      getStructuredAgentSessionHost()?.wakePicksWaitingOnWork()
       this.botDispatchChanged(dispatchId, change)
       this.agentOrchestrationSnapshot.invalidate()
       this.agentProjections.orchestrationReply.invalidate()
