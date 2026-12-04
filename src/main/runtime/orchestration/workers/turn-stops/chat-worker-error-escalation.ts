@@ -273,7 +273,7 @@ export async function escalateChatWorkerError(
         }
         autoContinueExhausted = outcome === 'budget-spent'
         // Auto-continue did not run (budget spent, host unavailable, or refused): re-check before escalating.
-        if (!dispatchCurrent()) {
+        if (!dispatchCurrent() || preflight?.signal.aborted) {
           continue
         }
       }

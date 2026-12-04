@@ -17,6 +17,7 @@ export type JournalInputSingleRead =
   | { kind: 'recoverable-submissions' }
   | { kind: 'pending-submissions' }
   | { kind: 'has-pending-submission' }
+  | { kind: 'user-stop-unresumed' }
   | { kind: 'accepted-submissions' }
   | { kind: 'capture-keys'; present: readonly string[] }
   | { kind: 'unsettled-submissions' }
@@ -75,7 +76,12 @@ export type JournalInputSingleReadResult =
   | { kind: 'input-ordinal'; ordinal: number }
   | { kind: 'input-count'; count: number }
   | {
-      kind: 'sent-after' | 'accepted-after' | 'signed-out-at' | 'has-pending-submission'
+      kind:
+        | 'sent-after'
+        | 'accepted-after'
+        | 'signed-out-at'
+        | 'has-pending-submission'
+        | 'user-stop-unresumed'
       answer: boolean
     }
   | { kind: 'submission-with-tag'; messageId: string | null }
@@ -226,6 +232,8 @@ function answerSingle(
       }
       return { kind: operation.kind, answer: false }
     }
+    case 'user-stop-unresumed':
+      return { kind: operation.kind, answer: false }
     case 'newest-turn':
       return {
         kind: operation.kind,

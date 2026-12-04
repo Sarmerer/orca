@@ -36,6 +36,18 @@ function requireWallClock(now: number): void {
   }
 }
 
+export function hasJournalLiveEditHold(
+  db: Database.Database,
+  target: Target,
+  now: number
+): boolean {
+  requireWallClock(now)
+  return (
+    db.prepare(`SELECT 1 ${LIVE_HOLDS} LIMIT 1`).get(target.sessionId, target.epoch, now) !==
+    undefined
+  )
+}
+
 export function journalDomainMessageEditHeld(
   db: Database.Database,
   target: Target,

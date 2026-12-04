@@ -38,6 +38,14 @@ function hasJournalSubmissionSentAfter(
   )
 }
 
+export function hasJournalUnresumedUserStop(
+  db: Database.Database,
+  scope: JournalSqlScope
+): boolean {
+  const userStop = readJournalDomainUserStopInForce(db, scope)
+  return userStop !== null && !hasJournalSubmissionSentAfter(db, scope, userStop.sequence)
+}
+
 /** Atomic writer-side check: verifies tag unused and target failed turn is still newest, unsuperseded, and not user-stopped. */
 export function isJournalTaggedContinuationAdmissible(
   db: Database.Database,
@@ -74,6 +82,5 @@ export function isJournalTaggedContinuationAdmissible(
   ) {
     return false
   }
-  const userStop = readJournalDomainUserStopInForce(db, scope)
-  return userStop === null || hasJournalSubmissionSentAfter(db, scope, userStop.sequence)
+  return !hasJournalUnresumedUserStop(db, scope)
 }

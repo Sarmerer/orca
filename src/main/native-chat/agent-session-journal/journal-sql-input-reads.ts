@@ -1,5 +1,8 @@
 import { agentJournalSubmissionKey } from '../../../shared/agent-session/journal/agent-session-journal-item-key'
-import { findJournalSubmissionWithTag } from './journal-domain-submission-tags'
+import {
+  findJournalSubmissionWithTag,
+  hasJournalUnresumedUserStop
+} from './journal-domain-submission-tags'
 import type {
   JournalInputRead,
   JournalInputReadResult,
@@ -75,6 +78,8 @@ function readInput(
         .get(...scope.prefix)
       return { kind: operation.kind, answer: hit !== undefined }
     }
+    case 'user-stop-unresumed':
+      return { kind: operation.kind, answer: hasJournalUnresumedUserStop(scope.db, scope) }
     case 'unsettled-submissions':
       return { kind: operation.kind, submissions: [...journalDomainUnsettledInputs(scope)] }
     case 'recoverable-submissions':

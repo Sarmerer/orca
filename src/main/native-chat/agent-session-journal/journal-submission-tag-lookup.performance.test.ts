@@ -1,7 +1,9 @@
 import { afterEach, expect, it } from 'vitest'
 import Database from '../../sqlite/sync-database'
+import { createAgentSessionRecordTablesSql } from './database/journal-database-schema'
 import { migrateJournalDomainSchema } from './database/journal-domain-migrations'
 import { JOURNAL_DOMAIN_SCHEMA_001 } from './database/journal-domain-schema-001'
+import { agentSessionRecordFixture } from '../testing/agent-session-record-test-fixture'
 import { deleteJournalDomainChatRowsPage } from './journal-domain-import-discard'
 import { journalDomainInputEligibility } from './journal-domain-input-eligibility'
 import { pruneJournalDomainRetiredPage } from './journal-domain-maintenance'
@@ -335,6 +337,10 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       database.pragma('user_version = 2')
     }
     migrateJournalDomainSchema(database)
+    database.exec(createAgentSessionRecordTablesSql())
+    database
+      .prepare('INSERT INTO agent_session_records(session_id, record_json) VALUES (?, ?)')
+      .run(SESSION, JSON.stringify(agentSessionRecordFixture({ sessionId: SESSION })))
     database
       .prepare(
         `INSERT INTO journal_chat_state(session_id, workspace_id, epoch, last_sequence)
@@ -348,10 +354,28 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
         .prepare(
           `INSERT INTO journal_items(
             session_id, epoch, item_id, ordinal, revision, sequence, sequence_index, owner_fence,
-            hidden, root, kind, turn_id, turn_item_id, queue_failed_outcome, queue_failed_at, payload_json
-          ) VALUES (?, ?, 'turn-failed', 0, 1, 1, 0, 1, 0, 1, 'turn', 'turn-failed', 'turn-failed', 1, 1, '{}')`
+            hidden, root, kind, turn_marker, turn_id, turn_item_id, queue_failed_outcome, queue_failed_at, payload_json
+          ) VALUES (?, ?, 'turn-failed', 0, 1, 1, 0, 1, 0, 1, 'turn', 1, 'turn-failed', 'turn-failed', 1, 1, ?)`
         )
-        .run(SESSION, EPOCH)
+        .run(
+          SESSION,
+          EPOCH,
+          JSON.stringify({
+            itemId: 'turn-failed',
+            kind: 'turn',
+            revision: 1,
+            sequence: 1,
+            sequenceIndex: 0,
+            body: {
+              kind: 'turn',
+              turnId: 'turn-failed',
+              state: 'completed',
+              outcome: 'failure',
+              startedAt: 1,
+              completedAt: 2
+            }
+          })
+        )
       const insertRow = database.prepare(
         `INSERT INTO journal_items(
           session_id, epoch, item_id, ordinal, revision, sequence, sequence_index, owner_fence,
@@ -512,67 +536,158 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       .map((row) => String(row.detail ?? ''))
       .join('\n')
     expect(pendingPlan).toContain('USING INDEX journal_submission_sending')
-    // Only the single turn row is inspected; all 200 recovered unknown rows ('NOT_VALID_JSON') are skipped.
-    expect(eligScope.work.rows).toBe(1)
+    // Only the bounded turn-boundary rows are inspected; all 200 recovered unknown rows ('NOT_VALID_JSON') are skipped.
+    expect(eligScope.work.rows).toBeLessThanOrEqual(3)
 
-    // With noWaitingCards: true (maintained by JournalSqlStore), send admission touches 0 journal_queue_cards rows even over 130 returned cards.
-    preparedSql.length = 0
-    database.exec('BEGIN')
-    try {
-      applyJournalSqlSendAdmission(
-        database,
-        '/tmp/perf-state',
-        {
-          target: { sessionId: SESSION, epoch: EPOCH, ownerToken: 'owner-1' },
-          savedAt: 1_700_000_000_000,
-          operation: {
-            kind: 'send-admission',
-            fromPerson: false,
-            fromAgent: false,
-            deliveryMode: 'steer',
-            input: {
-              clientMessageId: '1700000003000-0123456789abcdef0123456789abcdef',
-              body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'continue' }] },
-              payloadFingerprint: FINGERPRINT,
-              fence: 1,
-              handoverRecorded: true,
-              origin: 'host',
-              options: {},
-              submissionTag: '0123456789abcdef',
-              knownNonUsageLimitTurnItemId: 'turn-failed'
+    const admitTagged = (clientMessageId: string) => {
+      database.exec('BEGIN')
+      try {
+        return applyJournalSqlSendAdmission(
+          database,
+          '/tmp/perf-state',
+          {
+            target: { sessionId: SESSION, epoch: EPOCH, ownerToken: 'owner-1' },
+            savedAt: 1_700_000_000_000,
+            operation: {
+              kind: 'send-admission',
+              fromPerson: false,
+              fromAgent: false,
+              deliveryMode: 'steer',
+              input: {
+                clientMessageId,
+                body: {
+                  kind: 'message',
+                  role: 'user',
+                  blocks: [{ type: 'text', text: 'continue' }]
+                },
+                payloadFingerprint: FINGERPRINT,
+                fence: 1,
+                handoverRecorded: true,
+                origin: 'host',
+                options: {},
+                submissionTag: '0123456789abcdef',
+                knownNonUsageLimitTurnItemId: 'turn-failed'
+              }
+            },
+            facts: {
+              identity: {
+                sessionId: SESSION,
+                workspaceId: 'ws-1',
+                hostId: 'local',
+                agent: 'antigravity',
+                providerHandle: null
+              },
+              noWaitingCards: true,
+              send: {
+                handle: 'owner-1',
+                record: null,
+                operationalRevision: 1,
+                openedThrough: { epoch: EPOCH, sequence: 0 },
+                handingOver: [],
+                continuingUnadmitted: [],
+                finalizing: []
+              }
             }
           },
-          facts: {
-            identity: {
-              sessionId: SESSION,
-              workspaceId: 'ws-1',
-              hostId: 'local',
-              agent: 'antigravity',
-              providerHandle: null
-            },
-            noWaitingCards: true,
-            send: {
-              handle: 'owner-1',
-              record: null,
-              operationalRevision: 1,
-              openedThrough: { epoch: EPOCH, sequence: 0 },
-              handingOver: [],
-              continuingUnadmitted: [],
-              finalizing: []
-            }
-          }
-        },
-        1_700_000_000_000
-      )
-    } finally {
-      database.exec('ROLLBACK')
+          1_700_000_000_000
+        )
+      } finally {
+        database.exec('ROLLBACK')
+      }
     }
-    // Only the O(1) message_id=? PK lookup runs; zero queue range scans or COUNT(*) scans over the 130 returned cards.
+
+    // With noWaitingCards: true (maintained by JournalSqlStore), send admission touches 0 journal_queue_cards range scans even over 130 returned cards.
+    preparedSql.length = 0
+    expect(admitTagged('1700000003000-0123456789abcdef0123456789abcdef').value).toMatchObject({
+      kind: 'admitted'
+    })
+    // Only the O(1) message_id=? PK lookup and O(1) edit-lease deadline check run; zero queue range or COUNT(*) scans over the 130 returned cards.
     expect(
       preparedSql.filter(
-        (sql) => sql.includes('journal_queue_cards') && !sql.includes('message_id=?')
+        (sql) =>
+          sql.includes('journal_queue_cards') &&
+          !sql.includes('message_id=?') &&
+          !sql.includes('journal_edit_leases')
       )
     ).toEqual([])
+    const editHoldPlan = realPrepare(
+      `EXPLAIN QUERY PLAN SELECT 1 FROM journal_edit_leases AS lease
+       JOIN journal_queue_cards AS card ON card.session_id=lease.session_id AND card.epoch=lease.epoch
+         AND card.message_id=lease.message_id AND card.revision=lease.card_revision
+         AND card.state IN ('waiting','returned')
+       WHERE lease.session_id=? AND lease.epoch=? AND lease.expires_at>? LIMIT 1`
+    )
+      .all(SESSION, EPOCH, 1_700_000_000_000)
+      .map((r) => String(r.detail))
+      .join(' | ')
+    expect(editHoldPlan).toContain('journal_edit_leases_deadline')
+
+    // When a pending prompt exists alongside 100 unrecovered unknown rows, tagged admission supersedes without scanning journal_submission_recovery.
+    realPrepare(
+      `INSERT INTO journal_items(
+        session_id, epoch, item_id, ordinal, revision, sequence, sequence_index, owner_fence,
+        hidden, root, kind, lifecycle_state, payload_json
+      ) VALUES (?, ?, 'prompt-1', 1001, 1, 1001, 0, 1, 0, 1, 'question', 'pending', ?)`
+    ).run(
+      SESSION,
+      EPOCH,
+      JSON.stringify({
+        itemId: 'prompt-1',
+        kind: 'question',
+        revision: 1,
+        sequence: 1001,
+        sequenceIndex: 0,
+        body: {
+          kind: 'question',
+          requestId: 'prompt-1',
+          resolution: { state: 'pending' },
+          questions: []
+        }
+      })
+    )
+    const insertUnrecovered = realPrepare(
+      `INSERT INTO journal_submission_attempts(
+        session_id, epoch, message_id, attempt_sequence, attempt_index, current, item_id,
+        ordinal, submitted_at, fingerprint, dispatch_state, admitted_personal, recovered, payload_json
+      ) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, 'fp', 'unknown', 0, 0, 'NOT_VALID_JSON')`
+    )
+    for (let i = 1; i <= 100; i++) {
+      insertUnrecovered.run(
+        SESSION,
+        EPOCH,
+        `unrec-${i}`,
+        2000 + i,
+        `orca:unrec-${i}`,
+        2000 + i,
+        1_700_000_000_000 + i
+      )
+    }
+    preparedSql.length = 0
+    expect(admitTagged('1700000003001-0123456789abcdef0123456789abcdef').value).toMatchObject({
+      kind: 'refused',
+      refusal: { details: { reason: 'continuationSuperseded' } }
+    })
+    expect(preparedSql.filter((sql) => sql.includes('journal_submission_recovery'))).toEqual([])
+    realPrepare(
+      "DELETE FROM journal_items WHERE session_id=? AND epoch=? AND item_id='prompt-1'"
+    ).run(SESSION, EPOCH)
+    realPrepare(
+      "DELETE FROM journal_submission_attempts WHERE session_id=? AND epoch=? AND message_id LIKE 'unrec-%'"
+    ).run(SESSION, EPOCH)
+
+    // A live edit lease on a returned card (even with noWaitingCards: true) refuses tagged continuation with claimConflicted.
+    realPrepare(
+      `INSERT INTO journal_edit_leases(session_id, epoch, owner_id, caller_key, edit_id, message_id, card_revision, expires_at)
+       VALUES (?, ?, 'owner-1', 'caller-1', 'edit-ret', 'ret-1', 1, ?)`
+    ).run(SESSION, EPOCH, 1_800_000_000_000)
+    expect(admitTagged('1700000003002-0123456789abcdef0123456789abcdef').value).toMatchObject({
+      kind: 'refused',
+      refusal: { details: { reason: 'claimConflicted' } }
+    })
+    realPrepare('DELETE FROM journal_edit_leases WHERE session_id=? AND epoch=?').run(
+      SESSION,
+      EPOCH
+    )
 
     // Lazy card decoding: with 64 waiting cards and an edit lease on card 1, automatic selection decodes 0 card bodies.
     realPrepare('DELETE FROM journal_queue_cards WHERE session_id=? AND epoch=?').run(

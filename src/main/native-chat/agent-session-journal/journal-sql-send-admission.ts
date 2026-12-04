@@ -8,6 +8,7 @@ import { journalDomainLinkedInputs } from './journal-domain-input-populations'
 import { journalDomainQueueRow } from './journal-domain-queue-rows'
 import { nextJournalDomainQueueCard } from './journal-domain-submission-consume'
 import { readJournalDomainQueuePauseContext } from './journal-domain-queue-pauses'
+import { hasJournalLiveEditHold } from './journal-domain-edit-leases'
 import { isJournalTaggedContinuationAdmissible } from './journal-domain-submission-tags'
 import { readJournalSqlUsageLimitCut } from './journal-sql-status-cuts'
 import { failureHoldsMail } from './queued-messages/queued-message-pause'
@@ -198,14 +199,14 @@ export function applyJournalSqlSendAdmission(
   }
   if (input.submissionTag !== undefined) {
     if (
-      eligibility.work.owesAnySend() ||
       eligibility.prompts.length > 0 ||
-      !isJournalTaggedContinuationAdmissible(db, scope, input)
+      !isJournalTaggedContinuationAdmissible(db, scope, input) ||
+      eligibility.work.working()
     ) {
       return superseded()
     }
-    if (queue) {
-      return queueBlocksWithoutWaking
+    if (queue || hasJournalLiveEditHold(db, scope, savedAt)) {
+      return !queue || queueBlocksWithoutWaking
         ? empty({
             kind: 'refused',
             refusal: refuse(
