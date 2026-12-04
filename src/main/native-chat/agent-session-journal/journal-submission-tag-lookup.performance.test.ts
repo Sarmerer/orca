@@ -787,7 +787,7 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
       EPOCH
     )
 
-    // With 1,000 returned cards before AND 1,000 between a held waiting card and an eligible second card, cached waitingIds resolves both by PK (0 range scans, 0 COUNT(*)).
+    // With 1,000 returned cards before AND 1,000 between a held waiting card and 64 more waiting cards (65 total), cached waitingIds resolves by PK (0 range scans, 0 COUNT(*)).
     for (let i = 131; i <= 2001; i++) {
       if (i !== 1001) {
         insertCard.run(SESSION, EPOCH, i === 1002 ? 'ret-after' : `ret-${i}`, i, 'NOT_VALID_JSON')
@@ -799,16 +799,18 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
     const heldPayload = JSON.stringify({ ...JSON.parse(cardPayload), holdReason: 'user' })
     insertTailWait.run(SESSION, EPOCH, 'wait-tail', 1001, heldPayload)
     insertTailWait.run(SESSION, EPOCH, 'wait-tail-2', 2002, cardPayload)
+    for (let i = 3; i <= 65; i++) {
+      insertTailWait.run(SESSION, EPOCH, `wait-tail-${i}`, 2000 + i, 'NOT_VALID_JSON')
+    }
     // Edit hold on pos 1002 sits BEFORE eligible wait-tail-2 (pos 2002), so returns claimConflicted without scanning the 1,000 returned gap cards.
     realPrepare(
       `INSERT INTO journal_edit_leases(session_id, epoch, owner_id, caller_key, edit_id, message_id, card_revision, expires_at) VALUES (?, ?, 'owner-1', 'caller-1', 'edit-late', 'ret-after', 1, ?)`
     ).run(SESSION, EPOCH, 1_800_000_000_000)
     const bounds = readJournalDomainWaitingQueueBounds(database, SESSION, EPOCH)
-    expect(bounds).toEqual({
-      count: 2,
-      firstPosition: 1001,
-      waitingIds: ['wait-tail', 'wait-tail-2']
-    })
+    expect(bounds.count).toBe(65)
+    expect(bounds.firstPosition).toBe(1001)
+    expect(bounds.waitingIds.slice(0, 2)).toEqual(['wait-tail', 'wait-tail-2'])
+    expect(bounds.waitingIds).toHaveLength(65)
     const admitWithBounds = (id: string) =>
       admitTagged(id, false, bounds.firstPosition!, 1, bounds.waitingIds).value
     preparedSql.length = 0

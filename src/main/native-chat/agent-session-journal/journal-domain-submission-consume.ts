@@ -50,7 +50,7 @@ type JournalDomainQueueSelection = {
   waitingOnly?: boolean
   /** Earliest cached waiting card position, letting upgraded v2 journals seek past returned prefixes. */
   minWaitingPosition?: number
-  /** Complete ordered waiting card IDs when waitingCount <= 64, resolving waiting cards via PK without scanning returned gaps. */
+  /** Complete ordered waiting card IDs, resolving waiting cards via PK without scanning returned gaps. */
   waitingCardIds?: readonly string[]
 }
 
