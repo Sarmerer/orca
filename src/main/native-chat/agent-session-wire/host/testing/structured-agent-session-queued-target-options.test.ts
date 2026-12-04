@@ -162,3 +162,28 @@ it("sends a card picked for another agent now with its composed options, since S
   expect(current.dispatch.mock.calls[before]![0].executionOptions?.model).not.toBe('gpt-6.1-sol')
   expect(running).toBeDefined()
 })
+
+it('refuses a pick that would drop the approvals the chat asks for, in words the composer shows', async () => {
+  const current = await rigOn('ask')
+  const sent = current.send('On Pi', undefined, { targetSelection: { agent: 'pi' } })
+  expect(await sent.result).toMatchObject({
+    ok: false,
+    refusal: {
+      message:
+        "Pi can't ask before it acts, so this chat stays on Claude while it asks for approval."
+    }
+  })
+  expect(current.store.getRecord(SESSION)?.provider).toBe('claude')
+  expect(current.dispatch.mock.calls).toHaveLength(0)
+})
+
+it("sends an idle message for the chat's own agent straight through, as before picks", async () => {
+  const current = await switchingRig()
+  const first = await current.workingSend()
+  await current.settleAccepted(first, 'first')
+  const sent = current.send('Still Claude', undefined, { targetSelection: { agent: 'claude' } })
+  const result = await sent.result
+  expect(result).toMatchObject({ ok: true })
+  expect(result.ok && 'queued' in result.value).toBe(false)
+  await eventually(() => expect(current.dispatch.mock.calls).toHaveLength(2))
+})

@@ -6,6 +6,7 @@ import {
 } from './structured-agent-session-provider-switch-commit'
 import {
   filterSupportedSwitchOptions,
+  queuedPickApprovalRefusal,
   queuedPickPermissionMode
 } from './structured-agent-session-provider-handoff'
 
@@ -22,6 +23,10 @@ export async function resolveQueuedStructuredAgentSessionTarget(
   }
   if (!hostSupportsTargetAgent(context.deps, record, target.agent)) {
     throw new Error(`Could not resolve ${target.agent} for this queued message.`)
+  }
+  const refusal = queuedPickApprovalRefusal(target.agent, record)
+  if (refusal) {
+    throw new Error(refusal)
   }
   if (!context.deps.resolveSwitchAccountHome) {
     throw new Error(`Could not resolve an account for ${target.agent}.`)
@@ -50,6 +55,10 @@ export async function stageResolvedStructuredAgentSessionTarget(
   const latest = context.deps.store.getRecord(sessionId)
   if (!latest || target.agent === latest.provider) {
     return false
+  }
+  const refusal = queuedPickApprovalRefusal(target.agent, latest)
+  if (refusal) {
+    throw new Error(refusal)
   }
   if (!accountHome) {
     // The chat moved off this pick's agent while it resolved; the account must be read again.
