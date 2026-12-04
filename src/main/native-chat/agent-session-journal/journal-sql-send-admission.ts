@@ -169,7 +169,10 @@ export function applyJournalSqlSendAdmission(
         now: savedAt,
         automatic: false,
         steer: false,
-        mail: facts.mail
+        mail: facts.mail,
+        ...(input.knownNonUsageLimitTurnItemId !== undefined
+          ? { knownNonUsageLimitTurnItemId: input.knownNonUsageLimitTurnItemId }
+          : {})
       })
       if (next.kind === 'needs-custody') {
         return empty(next)

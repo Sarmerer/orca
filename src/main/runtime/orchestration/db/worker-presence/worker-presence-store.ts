@@ -123,6 +123,7 @@ export function writeWorkerPresence(
   } else {
     clearUndecidedGoneWorker(db, dispatchId)
   }
+  db.notifyDispatchChange(dispatchId)
 }
 
 export function recordUndecidedGoneWorker(db: OrchestrationDb, dispatchId: string): void {

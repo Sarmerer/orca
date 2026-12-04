@@ -766,4 +766,62 @@ describe('supervised Antigravity NOT_FOUND (code 404) one-shot auto-continue', (
     expect(workReads).toBe(1)
     expect(await h.hostContinuations()).toHaveLength(0)
   })
+
+  it('escalates instead of dropping the failure when two stale currentWork reads occur on a live dispatch', async () => {
+    const h = await createSupervisedHarness()
+    const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+    const realInput = h.journal.reads.input.bind(h.journal.reads)
+    const realWork = h.journal.reads.work.bind(h.journal.reads)
+    let workReads = 0
+    h.journal.reads.input = async (operation) => {
+      const answer = await realInput(operation)
+      if (!Array.isArray(operation) && operation.kind === 'submission-with-tag') {
+        await h.journal.appendItem(
+          { provider: 'orca', clientMessageId: 'cache-bust-live-churn' },
+          { kind: 'status', tone: 'info', text: 'bust' },
+          { fence: h.fence(), turnScope: AGENT_JOURNAL_THREAD_SCOPE }
+        )
+      }
+      return answer
+    }
+    h.journal.reads.work = async (input, options) => {
+      if (!options?.signal) {
+        return realWork(input, options)
+      }
+      workReads += 1
+      const answer = await realWork(input, options)
+      await h.journal.appendItem(
+        { provider: 'orca', clientMessageId: `live-churn-${workReads}` },
+        { kind: 'status', tone: 'info', text: `churn ${workReads}` },
+        { fence: h.fence(), turnScope: AGENT_JOURNAL_THREAD_SCOPE }
+      )
+      return answer
+    }
+    try {
+      await escalateChatWorkerError(failed.failure, h.deps)
+    } finally {
+      h.journal.reads.input = realInput
+      h.journal.reads.work = realWork
+    }
+    expect(workReads).toBe(2)
+    expect(await h.hostContinuations()).toHaveLength(0)
+    expect(h.coordinatorMail().map((m) => m.type)).toEqual(['escalation'])
+  })
+
+  it('releases serialization before a held reader reply returns when a dispatch-only stop settles the dispatch', async () => {
+    const h = await createSupervisedHarness()
+    const failed = await h.appendFailedTurnFromNotice('turn-1', ANTIGRAVITY_NOT_FOUND_WARNING)
+    const lookup = pauseNextTagLookup(h)
+    const escalation = escalateChatWorkerError(failed.failure, h.deps)
+    await lookup.entered
+    const followUp = h.rig.send('follow-up-during-held-tag-read')
+    expect(h.db.beginWorkerStop(h.dispatch!.id, 'test-runtime').disposition).toBe('context_only')
+    // Follow-up send must complete BEFORE the held tag read is released.
+    await escalation
+    expect((await followUp.result).ok).toBe(true)
+    await h.rig.settleAccepted(followUp.id, 'done')
+    lookup.release()
+    lookup.restore()
+    expect(await h.hostContinuations()).toHaveLength(0)
+  })
 })

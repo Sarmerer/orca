@@ -6,148 +6,139 @@ import type { AcpDialectNotification } from '../acp-dialects/acp-dialect'
 import type { SessionUpdate } from '../generated/acp-protocol.generated'
 
 type CodeFence = { char: '`' | '~'; length: number }
+type LinePhase = 'indent' | 'fence' | 'opener-info' | 'closer-trail' | 'text'
 
 type ReplyStreamState = {
   atLineStart: boolean
   openFence: CodeFence | null
-  linePrefix: string
-  linePrefixCapped: boolean
-  lineHasLaterBacktick: boolean
+  phase: LinePhase
+  indent: number
+  fenceChar: '`' | '~' | null
+  fenceLen: number
+  openerInvalidBacktick: boolean
 }
-
-const MAX_LINE_PREFIX = 32
 
 function createState(): ReplyStreamState {
   return {
     atLineStart: true,
     openFence: null,
-    linePrefix: '',
-    linePrefixCapped: false,
-    lineHasLaterBacktick: false
+    phase: 'indent',
+    indent: 0,
+    fenceChar: null,
+    fenceLen: 0,
+    openerInvalidBacktick: false
   }
 }
 
-function parseFenceOpener(line: string, hasLaterBacktick: boolean): CodeFence | null {
-  let i = 0
-  while (i < line.length && i < 3 && line[i] === ' ') {
-    i += 1
-  }
-  const ch = line[i]
-  if (ch !== '`' && ch !== '~') {
-    return null
-  }
-  let length = 0
-  while (i < line.length && line[i] === ch) {
-    length += 1
-    i += 1
-  }
-  if (length < 3) {
-    return null
-  }
-  if (ch === '`' && (hasLaterBacktick || line.includes('`', i))) {
-    return null
-  }
-  return { char: ch, length }
+function resetLine(state: ReplyStreamState): void {
+  state.atLineStart = true
+  state.phase = 'indent'
+  state.indent = 0
+  state.fenceChar = null
+  state.fenceLen = 0
+  state.openerInvalidBacktick = false
 }
 
-function closesFence(line: string, prefixCapped: boolean, fence: CodeFence): boolean {
-  if (prefixCapped) {
-    return false
+function lineOpensFence(state: ReplyStreamState): CodeFence | null {
+  if (
+    state.openFence === null &&
+    (state.phase === 'fence' || state.phase === 'opener-info') &&
+    state.fenceChar !== null &&
+    state.fenceLen >= 3 &&
+    !state.openerInvalidBacktick
+  ) {
+    return { char: state.fenceChar, length: state.fenceLen }
   }
-  let i = 0
-  while (i < line.length && i < 3 && line[i] === ' ') {
-    i += 1
-  }
-  let length = 0
-  while (i < line.length && line[i] === fence.char) {
-    length += 1
-    i += 1
-  }
-  if (length < fence.length) {
-    return false
-  }
-  while (i < line.length) {
-    const ch = line[i]
-    if (ch !== ' ' && ch !== '\t' && ch !== '\r') {
-      return false
-    }
-    i += 1
-  }
-  return true
+  return null
+}
+
+function lineClosesFence(state: ReplyStreamState): boolean {
+  return (
+    state.openFence !== null &&
+    (state.phase === 'fence' || state.phase === 'closer-trail') &&
+    state.fenceChar === state.openFence.char &&
+    state.fenceLen >= state.openFence.length
+  )
 }
 
 function finishLine(state: ReplyStreamState): void {
   if (state.openFence === null) {
-    const opened = parseFenceOpener(state.linePrefix, state.lineHasLaterBacktick)
+    const opened = lineOpensFence(state)
     if (opened) {
       state.openFence = opened
     }
-  } else if (closesFence(state.linePrefix, state.linePrefixCapped, state.openFence)) {
+  } else if (lineClosesFence(state)) {
     state.openFence = null
   }
-  state.atLineStart = true
-  state.linePrefix = ''
-  state.linePrefixCapped = false
-  state.lineHasLaterBacktick = false
+  resetLine(state)
+}
+
+function stepChar(state: ReplyStreamState, ch: string): void {
+  state.atLineStart = false
+  if (state.phase === 'indent') {
+    if (ch === ' ' && state.indent < 3) {
+      state.indent += 1
+    } else if (ch === '`' || ch === '~') {
+      if (state.openFence === null || ch === state.openFence.char) {
+        state.phase = 'fence'
+        state.fenceChar = ch
+        state.fenceLen = 1
+      } else {
+        state.phase = 'text'
+      }
+    } else {
+      state.phase = 'text'
+    }
+    return
+  }
+  if (state.phase === 'fence') {
+    if (ch === state.fenceChar) {
+      state.fenceLen += 1
+      return
+    }
+    if (state.openFence === null) {
+      state.phase = state.fenceLen >= 3 ? 'opener-info' : 'text'
+      return
+    }
+    state.phase =
+      state.fenceLen >= state.openFence.length && (ch === ' ' || ch === '\t' || ch === '\r')
+        ? 'closer-trail'
+        : 'text'
+    return
+  }
+  if (state.phase === 'opener-info') {
+    if (state.fenceChar === '`' && ch === '`') {
+      state.openerInvalidBacktick = true
+    }
+    return
+  }
+  if (state.phase === 'closer-trail' && ch !== ' ' && ch !== '\t' && ch !== '\r') {
+    state.phase = 'text'
+  }
 }
 
 export class AcpReplyStreamContext {
   private readonly turns = new BoundedMap<string, ReplyStreamState>({ maxEntries: 128 })
 
+  constructor(private readonly enabled: boolean) {}
+
   /** True when the chunk continues an assistant line or sits inside an unclosed fenced code block. */
   blocksReplyNotice(turn: string, text: string): boolean {
+    if (!this.enabled) {
+      return false
+    }
     const state = this.turns.get(turn)
     if (!state) {
       return false
     }
     const startsWithNewline = text.startsWith('\n') || text.startsWith('\r')
     if (state.openFence !== null) {
-      if (
-        startsWithNewline &&
-        closesFence(state.linePrefix, state.linePrefixCapped, state.openFence)
-      ) {
-        return false
-      }
-      return true
+      return !(startsWithNewline && lineClosesFence(state))
     }
     if (state.atLineStart) {
       return false
     }
-    if (!startsWithNewline) {
-      return true
-    }
-    return parseFenceOpener(state.linePrefix, state.lineHasLaterBacktick) !== null
-  }
-
-  observeText(turn: string, text: string): void {
-    if (text.length === 0) {
-      return
-    }
-    let state = this.turns.get(turn)
-    if (!state) {
-      state = createState()
-      this.turns.set(turn, state)
-    }
-    for (let i = 0; i < text.length; i += 1) {
-      const ch = text[i]!
-      if (ch === '\n') {
-        finishLine(state)
-        continue
-      }
-      state.atLineStart = false
-      if (!state.linePrefixCapped) {
-        if (state.linePrefix.length < MAX_LINE_PREFIX) {
-          state.linePrefix += ch
-        } else {
-          state.linePrefixCapped = true
-          if (ch === '`') {
-            state.lineHasLaterBacktick = true
-          }
-        }
-      } else if (ch === '`') {
-        state.lineHasLaterBacktick = true
-      }
-    }
+    return !startsWithNewline || lineOpensFence(state) !== null
   }
 
   /** True when a text chunk sits mid-line or inside an unclosed fenced code block and cannot be a standalone notice. */
@@ -156,6 +147,9 @@ export class AcpReplyStreamContext {
     update: SessionUpdate | undefined,
     extension: AcpDialectNotification | undefined
   ): boolean {
+    if (!this.enabled) {
+      return false
+    }
     if (turn !== undefined && extension?.disposition === 'map' && extension.usage) {
       this.breakMessage(turn)
     }
@@ -172,7 +166,7 @@ export class AcpReplyStreamContext {
   }
 
   observeUpdate(turn: string | undefined, update: SessionUpdate | undefined): void {
-    if (turn === undefined || !update) {
+    if (!this.enabled || turn === undefined || !update) {
       return
     }
     if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
@@ -184,6 +178,35 @@ export class AcpReplyStreamContext {
       update.sessionUpdate === 'plan'
     ) {
       this.breakMessage(turn)
+    }
+  }
+
+  observeText(turn: string, text: string): void {
+    if (!this.enabled || text.length === 0) {
+      return
+    }
+    let state = this.turns.get(turn)
+    if (!state) {
+      state = createState()
+      this.turns.set(turn, state)
+    }
+    for (let i = 0; i < text.length;) {
+      if (state.phase === 'text') {
+        const nl = text.indexOf('\n', i)
+        if (nl === -1) {
+          return
+        }
+        finishLine(state)
+        i = nl + 1
+        continue
+      }
+      const ch = text[i]!
+      if (ch === '\n') {
+        finishLine(state)
+      } else {
+        stepChar(state, ch)
+      }
+      i += 1
     }
   }
 

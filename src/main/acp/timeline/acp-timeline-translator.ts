@@ -20,7 +20,6 @@ import { ACP_SUBSTANTIVE_UPDATES, acpSessionUpdate } from './acp-session-update'
 import { AcpSubagents } from './acp-subagents'
 import { AcpChildSessions } from './acp-child-sessions'
 import { AcpTimelineOwnership } from './acp-timeline-ownership'
-import { AcpReplyStreamContext } from './acp-reply-stream-context'
 import { AcpTurnFailures } from './acp-turn-failures'
 import { acpAuthenticationRequired, acpPromptErrorDetail } from '../turns/acp-prompt-failure'
 import type { AcpTextDrop } from './acp-turn-messages'
@@ -51,7 +50,6 @@ export class AcpTimelineTranslator {
   private readonly started = new BoundedMap<string, true>({ maxEntries: 128 })
   readonly elicitations = new AcpUrlElicitations()
   readonly failures: AcpTurnFailures
-  private readonly replyStream = new AcpReplyStreamContext()
   private readonly context = new AcpContextTimeline()
   private readonly threadGoal = new AcpThreadGoalTimeline()
   protected activeTurn?: string
@@ -73,7 +71,7 @@ export class AcpTimelineTranslator {
   dispose(): void {
     this.ownership.dispose()
     this.subagents.dispose()
-    this.replyStream.dispose()
+    this.failures.replyStream.dispose()
   }
 
   publication = (): (() => void) | undefined => this.ownership.publication()
@@ -235,7 +233,11 @@ export class AcpTimelineTranslator {
     if (settledCommand || this.prompts.absorbCompaction(owner.turn, extension, update)) {
       return events
     }
-    const failureExt = this.replyStream.blocksNotification(turn, standard?.update, extension)
+    const failureExt = this.failures.replyStream.blocksNotification(
+      turn,
+      standard?.update,
+      extension
+    )
       ? undefined
       : extension
     events.push(...this.failures.notification(turn, failureExt))
@@ -248,7 +250,7 @@ export class AcpTimelineTranslator {
         : [...events, ...this.endTurn(turn, { ...extension.end, at })]
     }
     if (standard) {
-      this.replyStream.observeUpdate(turn, standard.update)
+      this.failures.replyStream.observeUpdate(turn, standard.update)
       const prepared = this.ownership.prepareUpdate({
         turn,
         update: standard.update,
@@ -330,7 +332,7 @@ export class AcpTimelineTranslator {
 
   private end(turn: string): void {
     this.ownership.end(turn)
-    this.replyStream.end(turn)
+    this.failures.replyStream.end(turn)
     this.context.clearEmitted()
     if (this.activeTurn === turn) {
       this.activeTurn = undefined

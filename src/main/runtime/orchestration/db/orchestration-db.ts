@@ -32,6 +32,7 @@ import { UNRELEASED_MINTED_WORKER_TERMINAL_SQL } from './worker-terminal/worker-
 import { installWorkerDockSchema } from './schema/worker-dock-schema'
 import { installUnreadWorkerReportDispatchesSchema } from './messages/unread-worker-report-dispatches-schema'
 import { WorkerDockSourcePresence } from './worker-dock-source-presence'
+import { DispatchChangeListeners } from './dispatch-change-listeners'
 
 class OrchestrationDbCore {
   readonly crewChanges = new CrewChanges()
@@ -76,6 +77,7 @@ class OrchestrationDbCore {
   readonly releasedPointerPtyIds = new Set<string>()
   /** In-memory listeners woken when `orchestration.brief` stamps `brief_fetched_at`. */
   readonly briefFetchedListeners = new Map<string, Set<(fetchedAt: string) => void>>()
+  private readonly dispatchChanges = new DispatchChangeListeners()
 
   constructor(dbPath: (string & {}) | ':memory:') {
     this.db = new Database(dbPath)
@@ -227,6 +229,7 @@ class OrchestrationDbCore {
       this.crewDispatchNotice?.(dispatchId, effectiveChange)
       if (dispatchId) {
         this.noteWorkerChanged(dispatchId)
+        this.dispatchChanges.notify(dispatchId)
       }
     })
     hardenOrchestrationDatabaseFiles(dbPath)
@@ -287,6 +290,14 @@ class OrchestrationDbCore {
     })
   }
 
+  onDispatchChange(dispatchId: string, listener: () => void): () => void {
+    return this.dispatchChanges.subscribe(dispatchId, listener)
+  }
+
+  notifyDispatchChange(dispatchId: string): void {
+    this.dispatchChanges.notify(dispatchId)
+  }
+
   /** Runs once, just before the connection closes; returns its removal. */
   onClose(listener: () => void): () => void {
     this.closeListeners.add(listener)
@@ -301,6 +312,7 @@ class OrchestrationDbCore {
     }
     this.closeListeners.clear()
     this.briefFetchedListeners.clear()
+    this.dispatchChanges.close()
     this.db.close()
   }
 }

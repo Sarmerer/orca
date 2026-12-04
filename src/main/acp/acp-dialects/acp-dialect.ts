@@ -248,6 +248,8 @@ export type AcpDialect = {
   /** A child-session notice supplies only its outcome; the translator owns membership and replay. */
   subagentSessionEnd?(method: string, params: unknown): 'completed' | 'stopped' | undefined
   notification?(method: string, params: unknown, at: number): AcpDialectNotification | undefined
+  /** True when `notification` classifies standalone `agent_message_chunk` reply notices as failures. */
+  replyNoticeFailures?: boolean
   /** Completion of an independent text task, apart from interactive turn projection. */
   textTaskCompletion?(
     method: string,

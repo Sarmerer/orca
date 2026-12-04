@@ -297,9 +297,11 @@ describe('Antigravity failed-turn row for a Google API error', () => {
       }
     }
     const warning = '⚠ NOT_FOUND (code 404): Requested entity was not found.'
+    const longFence = '`'.repeat(36)
     for (const chunks of [
       ['```\n', warning, '\n```'],
       ['```text', `\n${warning}`, '\n```'],
+      [`${longFence}\n`, warning, `\n${longFence}`],
       ['The server returned ', warning, ' yesterday.'],
       ['> ', warning]
     ]) {
@@ -308,9 +310,33 @@ describe('Antigravity failed-turn row for a Google API error', () => {
       expect(res.text).toBe(chunks.join(''))
       expect(res.turnEnd).toMatchObject({ type: 'turn.end', outcome: 'success' })
     }
-    const afterClosedFence = runChunks(['```\nfoo\n```', `\n${warning}\n`])
-    expect(afterClosedFence.rows).toHaveLength(1)
-    expect(afterClosedFence.turnEnd).toMatchObject({ type: 'turn.end', outcome: 'failure' })
+    for (const chunks of [
+      ['```\nfoo\n```', `\n${warning}\n`],
+      [`\`\`\`\nfoo\n\`\`\`${' '.repeat(30)}\n`, `\n${warning}\n`],
+      [`\`\`\`\nfoo\n\`\`\`${' '.repeat(30)}`, `\n${warning}\n`]
+    ]) {
+      const afterClosedFence = runChunks(chunks)
+      expect(afterClosedFence.rows).toHaveLength(1)
+      expect(afterClosedFence.turnEnd).toMatchObject({ type: 'turn.end', outcome: 'failure' })
+    }
+
+    // Dialects without reply-notice classification skip reply-stream scanning completely.
+    const plainLane = new AcpTimelineTranslator({ sessionId: 'root', agentName: 'Plain' })
+    let observed = 0
+    plainLane.failures.replyStream.observeText = () => {
+      observed += 1
+    }
+    plainLane.openPrompt('prompt-1', 1)
+    plainLane.notification(
+      'session/update',
+      {
+        sessionId: 'root',
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hello' } }
+      },
+      2
+    )
+    expect(observed).toBe(0)
+    plainLane.dispose()
   })
 
   it('keeps retry notices as warning rows that still settle as success after recovery', () => {

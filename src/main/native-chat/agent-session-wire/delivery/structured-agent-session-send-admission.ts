@@ -39,9 +39,20 @@ export type StructuredSendAdmissionParams = {
   expectedEpoch?: string
   /** Opt-in host continuation tag indexed atomically on immediate admission; refuses with continuationSuperseded if queued or duplicate. */
   submissionTag?: string
+  /** Caller already verified this failed turn is not a usage limit, avoiding legacy turn-row scans during queue checks. */
+  knownNonUsageLimitTurnItemId?: string
   /** Asked inside the admission write, right before it commits; a throw refuses the send as itself. */
   admitting?: () => void
 }
+
+export type HostSendAdmissionOverrides = Pick<
+  StructuredSendAdmissionParams,
+  | 'expectedContinuationLaunch'
+  | 'expectedEpoch'
+  | 'admitting'
+  | 'submissionTag'
+  | 'knownNonUsageLimitTurnItemId'
+>
 
 type SendContext = Pick<
   AgentSessionTurnContext,
@@ -139,7 +150,10 @@ export async function admitStructuredAgentSessionSend(
           ...(source ? { source } : {}),
           options: captured.options,
           ...(targetSelection ? { targetSelection } : {}),
-          ...(params.submissionTag !== undefined ? { submissionTag: params.submissionTag } : {})
+          ...(params.submissionTag !== undefined ? { submissionTag: params.submissionTag } : {}),
+          ...(params.knownNonUsageLimitTurnItemId !== undefined
+            ? { knownNonUsageLimitTurnItemId: params.knownNonUsageLimitTurnItemId }
+            : {})
         },
         fromPerson,
         fromAgent: !fromPerson && params.body.from !== undefined,

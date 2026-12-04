@@ -3,6 +3,7 @@ import Database from '../../sqlite/sync-database'
 import { migrateJournalDomainSchema } from './database/journal-domain-migrations'
 import { JOURNAL_DOMAIN_SCHEMA_001 } from './database/journal-domain-schema-001'
 import { readJournalDomainUserStopInForce } from './journal-domain-queue-reads'
+import { nextJournalDomainQueueCard } from './journal-domain-submission-consume'
 import { readJournalSqlInput } from './journal-sql-input-reads'
 import { JournalSqlScope } from './journal-sql-scope'
 
@@ -327,5 +328,33 @@ it('reads userStopInForce without scanning failed-turn journal_items on fresh an
 
     expect(preparedSql.some((sql) => sql.includes('journal_items'))).toBe(false)
     expect(preparedSql.some((sql) => sql.includes('usage_limit'))).toBe(false)
+
+    // Queue card selection with 1 or 65 returned cards also skips failed-turn usage-limit scans.
+    const insertCard = realPrepare(
+      `INSERT INTO journal_queue_cards(
+        session_id, epoch, message_id, revision, state, position, payload_json, item_owner_json
+      ) VALUES (?, ?, ?, 1, 'returned', ?, ?, '{"fence":1}')`
+    )
+    const cardPayload = JSON.stringify({
+      messageId: 'c',
+      body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'hi' }] },
+      queuedAt: { epoch: EPOCH, sequence: 1 },
+      deliveryMode: 'queue',
+      holdReason: null
+    })
+    for (let i = 1; i <= 65; i++) {
+      insertCard.run(SESSION, EPOCH, `ret-${i}`, i, cardPayload)
+    }
+    preparedSql.length = 0
+    expect(
+      nextJournalDomainQueueCard(database, target, {
+        reopenFloor: null,
+        now: 1_700_000_000_000,
+        automatic: false,
+        steer: false,
+        knownNonUsageLimitTurnItemId: 'turn-failed'
+      })
+    ).toEqual({ kind: 'selected', card: null })
+    expect(preparedSql.some((sql) => sql.includes('journal_items'))).toBe(false)
   }
 })
