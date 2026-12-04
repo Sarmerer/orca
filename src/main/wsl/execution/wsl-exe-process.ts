@@ -1,6 +1,7 @@
 import { runProcess } from '@orca/process-host'
 import type { ProcessResult, ProcessSpec } from '@orca/process-host/process-spec'
 import { windowsSystem32Binary } from '@orca/process-host/windows-system-binary'
+import { resolveWslExecutablePathAsync } from './wsl-executable-path'
 import {
   resolveWslInteropSpawnCwd,
   resolveWslInteropSpawnCwdAsync
@@ -21,9 +22,14 @@ export async function runWslExeProcess(
   timeoutMs: number,
   env?: NodeJS.ProcessEnv
 ): Promise<ProcessResult> {
+  const [program, cwd] = await Promise.all([
+    resolveWslExecutablePathAsync(),
+    resolveWslInteropSpawnCwdAsync()
+  ])
   return runProcess({
     ...wslExeProcessOptions(args, timeoutMs, env),
-    cwd: await resolveWslInteropSpawnCwdAsync()
+    program,
+    cwd
   })
 }
 

@@ -46,14 +46,20 @@ describe('a failed WSL account cleanup', () => {
     await expect(failedCleanup()).rejects.toBe(cleanupError)
   })
 
-  it('is skipped once the distro or WSL itself is confirmed gone', async () => {
+  it('is skipped once the distro is confirmed gone', async () => {
     wslList = { code: 0, stdout: 'Debian\r\n' }
     await expect(failedCleanup()).resolves.toBeUndefined()
 
-    wslList = enoent()
-    await expect(failedCleanup()).resolves.toBeUndefined()
-
     wslList = { code: 4294967295, stdout: '' }
+    registry = { code: 0, stdout: '' }
+    await expect(failedCleanup()).resolves.toBeUndefined()
+  })
+
+  it('checks registrations when the WSL executable cannot be started', async () => {
+    wslList = enoent()
+    registry = { code: 0, stdout: REGISTRY_WITH_UBUNTU }
+    await expect(failedCleanup()).rejects.toBe(cleanupError)
+
     registry = { code: 0, stdout: '' }
     await expect(failedCleanup()).resolves.toBeUndefined()
   })

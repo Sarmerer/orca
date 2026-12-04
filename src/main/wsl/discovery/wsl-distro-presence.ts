@@ -19,11 +19,8 @@ async function readWslDistroPresence(distro: string): Promise<WslDistroPresence>
     if (listed.length > 0) {
       return isListed(listed, distro) ? 'installed' : 'gone'
     }
-  } catch (error) {
-    // Explicit cwd rules out a deleted inherited directory, so ENOENT means WSL itself is gone.
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      return 'gone'
-    }
+  } catch {
+    // A missing executable cannot establish whether its distro is still registered.
   }
   try {
     const registry = await runProcess(lxssRegQuerySpec())
@@ -37,7 +34,7 @@ async function readWslDistroPresence(distro: string): Promise<WslDistroPresence>
   }
 }
 
-/** A failed guest cleanup stands unless the distro, or WSL itself, is confirmed gone. */
+/** A failed guest cleanup stands unless an authoritative read confirms the distro is gone. */
 export async function cleanUpUnlessWslDistroGone(
   distro: string,
   cleanUp: () => Promise<void>
