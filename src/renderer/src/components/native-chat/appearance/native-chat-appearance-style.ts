@@ -4,6 +4,7 @@ import type { CSSProperties } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
   DEFAULT_NATIVE_CHAT_FONT_SIZE,
+  DEFAULT_NATIVE_CHAT_LINE_HEIGHT,
   resolveNativeChatAppearanceSettings
 } from '../../../../../shared/native-chat/settings/native-chat-appearance-settings'
 import { DEFAULT_APP_FONT_FAMILY } from '../../../../../shared/app-lifecycle/appearance/app-font-family'
@@ -36,6 +37,7 @@ export type NativeChatAppearanceStyle = CSSProperties &
     '--chat-font-size': string
     '--chat-ui-font-size': string
     '--chat-line-height': string
+    '--chat-prose-line-height': string
     '--chat-code-font-size': string
     '--chat-content-max-width': string
     '--chat-inline-code-ratio': string
@@ -56,8 +58,12 @@ const NATIVE_CHAT_SYSTEM_FONT_FAMILY =
   '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif'
 
 /** 20px at the default 13px, rounded so lines land on whole pixels at every size. */
-function nativeChatLineHeightPx(fontSize: number): number {
-  return Math.round((fontSize * 20) / 13)
+function nativeChatLineHeightPx(fontSize: number, lineHeight?: number): number {
+  return Math.round(
+    lineHeight === undefined || lineHeight === DEFAULT_NATIVE_CHAT_LINE_HEIGHT
+      ? (fontSize * 20) / 13
+      : fontSize * lineHeight
+  )
 }
 
 /** Labels, icons and spacing keep their 14px size at the 13px default; elsewhere they match Text size. */
@@ -203,16 +209,20 @@ export function nativeChatAppearanceStyle(
     measuredWidth ? measuredWidth : width === 'wide' ? 960 : 736,
     maxWidthPx
   )
+  const defaultLineHeightPx = nativeChatLineHeightPx(fontSize)
+  const proseLineHeightPx = nativeChatLineHeightPx(fontSize, appearance.lineHeight)
   const font = buildFontFamily(settings?.terminalFontFamily ?? '')
   const codeFont = matching ? font : resolveEditorFontStack(settings)
   const style: NativeChatAppearanceStyle = {
     '--chat-font-size': `${fontSize}px`,
     '--chat-ui-font-size': `${uiFontSize}px`,
-    '--chat-line-height': `${nativeChatLineHeightPx(fontSize)}px`,
+    '--chat-line-height': `${defaultLineHeightPx}px`,
+    '--chat-prose-line-height': `${proseLineHeightPx}px`,
     '--chat-code-font-size': `${codeFontSize}px`,
     '--chat-content-max-width': width === 'full' ? 'none' : width === 'wide' ? '60rem' : '46rem',
     '--chat-inline-code-ratio': `${codeFontSize / fontSize}em`,
-    '--chat-estimated-line-height': (22 * fontSize) / DEFAULT_NATIVE_CHAT_FONT_SIZE,
+    '--chat-estimated-line-height':
+      ((22 * fontSize) / DEFAULT_NATIVE_CHAT_FONT_SIZE) * (proseLineHeightPx / defaultLineHeightPx),
     '--chat-estimated-chars-per-line': Math.max(
       1,
       Math.floor((((96 * columnWidthPx) / 736) * 14) / fontSize)
