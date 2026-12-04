@@ -89,10 +89,13 @@ function HarnessSwitcherBody({
   onNotePick,
   onDeferLiveEffort,
   focusOptionId,
-  pending
+  pending,
+  agentsRead = true
 }: NativeChatHarnessSwitcherPopoverProps & {
   /** Agents still loading with none shown yet: the picker stays hidden rather than flash a stand-in list. */
   pending?: boolean
+  /** False until this open's agent list is read (a remembered list may show meanwhile). */
+  agentsRead?: boolean
   entries: AgentPickerEntry[]
   paneAgent: TuiAgent | null
   onSelectPane: (agent: TuiAgent) => void
@@ -238,7 +241,7 @@ function HarnessSwitcherBody({
   // A picked agent not listed yet waits too, rather than show the running agent's controls under it;
   // once agents are read without it, the pane says so and the pick stays.
   const pickUnlisted = !paneEntry && !showingLiveActive
-  const paneLoading = opening !== 'ready' || (pickUnlisted && Boolean(pending))
+  const paneLoading = opening !== 'ready' || (pickUnlisted && !agentsRead)
   if (paneLoading && !hasRail) {
     return <AgentPickerLoadingFrame height={SWITCHER_BODY_HEIGHT} hidden={opening === 'hidden'} />
   }
@@ -389,6 +392,7 @@ function ObservedHarnessSwitcherPopover(
       entries={entries}
       agentOrder={agentOrder}
       pending={!settled && entries.length === 0}
+      agentsRead={settled}
     />
   )
 }
